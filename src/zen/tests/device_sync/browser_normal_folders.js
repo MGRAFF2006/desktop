@@ -155,7 +155,20 @@ add_task(async function test_FolderClosePreservesOptedOutSplitDescendants() {
       ...tabIds.map(id => tabRecord(id, { pinned: false, folderId })),
     ]);
     const tabs = tabIds.map(id => document.getElementById(id));
-    const splitData = gZenViewSplitter.splitTabs(tabs);
+    const folder = document.getElementById(folderId);
+    const onGrouped = event => {
+      Assert.ok(
+        event.detail.labelElement && event.detail.groupContainer,
+        "grouping notifications expose initialized split markup to folder listeners"
+      );
+    };
+    folder.addEventListener("FolderGrouped", onGrouped);
+    let splitData;
+    try {
+      splitData = gZenViewSplitter.splitTabs(tabs);
+    } finally {
+      folder.removeEventListener("FolderGrouped", onGrouped);
+    }
     const split = document.getElementById(splitData.groupId);
     document.getElementById(folderId).appendChild(split);
     await collectProjections();
