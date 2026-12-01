@@ -19,6 +19,11 @@ add_task(async function test_site_panel_toggles_fireproof() {
     );
     const toggle = document.getElementById("zen-site-data-fireproof");
     ok(!toggle.hasAttribute("checked"), "No checkmark before marking");
+    is(
+      toggle.getAttribute("aria-describedby"),
+      "zen-site-fireproof-description",
+      "Screen readers read the description with the checkbox"
+    );
 
     EventUtils.synthesizeMouseAtCenter(toggle, {});
     ok(ZenFire.isFireproof("example.com"), "The click marks the site");

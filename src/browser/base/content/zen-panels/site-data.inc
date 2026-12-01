@@ -98,6 +98,7 @@
         </hbox>
         <toolbarbutton id="zen-site-data-fireproof"
                        class="subviewbutton"
+                       aria-describedby="zen-site-fireproof-description"
                        data-l10n-id="zen-site-fireproof-toggle"
                        type="checkbox" autocheck="false" closemenu="none" />
         <description id="zen-site-fireproof-description" />

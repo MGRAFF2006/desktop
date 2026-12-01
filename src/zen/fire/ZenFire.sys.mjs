@@ -33,8 +33,6 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
-export const FIREPROOF_CHANGED_TOPIC = "zen-fireproof-changed";
-export const BURNED_TOPIC = "zen-fire-burned";
 
 // Glance closes its tabs after an animation, and a page may refuse to unload,
 // so closing tabs waits at most this long before clearing data anyway.
@@ -267,7 +265,6 @@ class nsZenFire {
     } else {
       Services.perms.removeFromPrincipal(principal, FIREPROOF_PERMISSION);
     }
-    Services.obs.notifyObservers(null, FIREPROOF_CHANGED_TOPIC, site);
   }
 
   /**
@@ -826,7 +823,6 @@ class nsZenFire {
         console.error("ZenFire: some data could not be burned", failures);
       }
 
-      Services.obs.notifyObservers(null, BURNED_TOPIC);
       return {
         closedTabs: tabs.closedTabs,
         unloadedTabs: tabs.unloadedTabs,
@@ -924,7 +920,14 @@ class nsZenFire {
         result && !result.failures.length
           ? "zen-fire-burned-toast"
           : "zen-fire-burned-partly-toast",
-        { l10nArgs: { siteCount: result?.clearedSites.length ?? 0 } }
+        {
+          l10nArgs: {
+            // Every burned site, also those known only from history.
+            siteCount:
+              (result?.clearedSites.length ?? 0) +
+              (result?.historySites.length ?? 0),
+          },
+        }
       );
     }
     return !!result;

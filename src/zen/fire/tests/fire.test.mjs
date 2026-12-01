@@ -724,6 +724,26 @@ test("a failure to list sites with data doesn't abort the burn", async () => {
   assert.equal(env.globalClears.length, 1);
 });
 
+test("the toast counts every burned site, history-only ones too", async () => {
+  resetEnv();
+  env.principals = [makePrincipal("https://a.com")];
+  env.historyRows = [
+    ["https://a.com/", "https://", "a.com"],
+    ["https://c.com/", "https://", "c.com"],
+    ["https://d.com/", "https://", "d.com"],
+  ];
+  const window = browserWindow([]);
+  env.windows = [window];
+  env.prompt.answer = 0;
+
+  await ZenFire.confirmAndBurn(window);
+
+  assert.deepEqual(window.toasts, [
+    { id: "zen-fire-burned-toast", options: { l10nArgs: { siteCount: 3 } } },
+  ]);
+  assert.deepEqual(env.notifications, [], "no burn notification is sent");
+});
+
 test("fireproof marks are kept per site in the permission manager", () => {
   resetEnv();
   const window = browserWindow([makeTab("https://mail.example.org/u/0")]);
@@ -733,7 +753,8 @@ test("fireproof marks are kept per site in the permission manager", () => {
   ZenFire.setFireproof(site, true);
   assert.ok(env.permissions.has(`https://example.org ${FIREPROOF_PERMISSION}`));
   assert.deepEqual([...ZenFire.fireproofSites()], ["example.org"]);
-  assert.deepEqual(env.notifications.at(-1), ["zen-fireproof-changed", site]);
+  // Nothing listens for a change notification, so none is sent.
+  assert.deepEqual(env.notifications, []);
 
   ZenFire.setFireproof(site, false);
   assert.equal(ZenFire.isFireproof(site), false);
