@@ -14,6 +14,9 @@ const { PromiseTestUtils } = ChromeUtils.importESModule(
 // Firefox 160's tab context menu asks for a string it doesn't ship.
 PromiseTestUtils.allowMatchingRejectionsGlobally(/menu-bookmark-tab/);
 
+const { ZenSessionStore } = ChromeUtils.importESModule(
+  "resource:///modules/zen/ZenSessionManager.sys.mjs"
+);
 const { globalActions } = ChromeUtils.importESModule(
   "resource:///modules/ZenUBGlobalActions.sys.mjs"
 );
@@ -104,6 +107,43 @@ add_task(async function test_snooze_closes_the_tab_and_wake_brings_it_back() {
     "no longer snoozed"
   );
   Assert.deepEqual(await storedOnDisk(), [], "nor in the profile");
+  BrowserTestUtils.removeTab(woken);
+});
+
+add_task(async function test_a_woken_tab_is_kept_in_the_session() {
+  await forgetAllSnoozedTabs();
+  const url = `${PAGE}?session`;
+  const tab = await openPage(url);
+  const title = tab.label;
+  const spaceId = tab.getAttribute("zen-workspace-id");
+  await gZenTabSnooze.snoozeTabs([tab], "tomorrow");
+  const [entry] = await ZenTabSnoozeStore.getEntries();
+  const opened = BrowserTestUtils.waitForEvent(
+    gBrowser.tabContainer,
+    "TabOpen"
+  );
+  await ZenTabSnoozeStore.wake([entry.id], { window });
+  const woken = (await opened).target;
+  await TestUtils.waitForCondition(() => woken.id, "window sync names it");
+
+  const pageOf = tabData =>
+    tabData?.entries[(tabData.index || tabData.entries.length) - 1];
+  const state = JSON.parse(SessionStore.getBrowserState());
+  const saved = state.windows
+    .flatMap(win => win.tabs)
+    .find(tabData => tabData.zenSyncId === woken.id);
+  Assert.equal(pageOf(saved)?.url, url, "the session has its address");
+  Assert.equal(pageOf(saved)?.title, title, "and its title");
+  Assert.equal(saved?.zenWorkspace, spaceId, "and its space");
+
+  // Zen restores the next start from the sidebar data it collects from
+  // this state, so the woken tab must make it in there too.
+  ZenSessionStore.saveState(state, true);
+  const kept = ZenSessionStore.getSidebarData().tabs.find(
+    tabData => tabData.zenSyncId === woken.id
+  );
+  Assert.equal(pageOf(kept)?.url, url, "Zen keeps it for the next start");
+  Assert.equal(kept?.zenWorkspace, spaceId, "in its space");
   BrowserTestUtils.removeTab(woken);
 });
 
