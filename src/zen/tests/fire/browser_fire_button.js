@@ -173,6 +173,42 @@ add_task(async function test_burn_unloads_pinned_tabs_of_burned_sites() {
   BrowserTestUtils.removeTab(pinnedTab);
 });
 
+add_task(async function test_burned_pinned_tab_loses_its_session_storage() {
+  const pinnedTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    BURNED_PAGE + "?pinned"
+  );
+  gBrowser.pinTab(pinnedTab);
+  // Apps such as MSAL keep sign-in tokens in sessionStorage.
+  await SpecialPowers.spawn(pinnedTab.linkedBrowser, [], () => {
+    content.sessionStorage.setItem("token", "secret");
+  });
+  await TabStateFlusher.flush(pinnedTab.linkedBrowser);
+  const otherTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    "about:robots"
+  );
+
+  await ZenFire.burn();
+  ok(pinnedTab.hasAttribute("pending"), "The pinned tab is unloaded");
+
+  // Selecting the tab again restores it from SessionStore.
+  const restored = BrowserTestUtils.waitForEvent(pinnedTab, "SSTabRestored");
+  gBrowser.selectedTab = pinnedTab;
+  await restored;
+  is(
+    await SpecialPowers.spawn(pinnedTab.linkedBrowser, [], () =>
+      content.sessionStorage.getItem("token")
+    ),
+    null,
+    "The burned site's sessionStorage doesn't come back"
+  );
+
+  BrowserTestUtils.removeTab(otherTab);
+  gBrowser.unpinTab(pinnedTab);
+  BrowserTestUtils.removeTab(pinnedTab);
+});
+
 add_task(
   async function test_burning_a_parent_site_keeps_a_fireproof_subdomain() {
     // Firefox clears a site's cookies by label suffix, so burning "localhost"

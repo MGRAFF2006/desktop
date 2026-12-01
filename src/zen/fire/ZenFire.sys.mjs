@@ -28,6 +28,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore:
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  TabStateCache:
+    "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
 });
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
@@ -339,11 +341,13 @@ class nsZenFire {
   /**
    * @param {Window} window
    * @param {Set<string>} fireproofSites
-   * @returns {{close: MozTabbrowserTab[], unload: MozTabbrowserTab[]}}
+   * @returns {{close: MozTabbrowserTab[], unload: MozTabbrowserTab[], kept: MozTabbrowserTab[]}}
+   *   `kept` are the tabs of burned sites that stay, already unloaded or not
    */
   #tabsToBurn(window, fireproofSites) {
     const close = [];
     const unload = [];
+    const kept = [];
     for (const tab of window.gBrowser.tabs) {
       if (tab.closing) {
         continue;
@@ -351,11 +355,43 @@ class nsZenFire {
       const action = tabBurnAction(this.#describeTab(tab), fireproofSites);
       if (action === "close") {
         close.push(tab);
-      } else if (action === "unload" && !tab.hasAttribute("pending")) {
-        unload.push(tab);
+      } else if (action === "unload") {
+        kept.push(tab);
+        if (!tab.hasAttribute("pending")) {
+          unload.push(tab);
+        }
       }
     }
-    return { close, unload };
+    return { close, unload, kept };
+  }
+
+  /**
+   * SessionStore keeps an unloaded tab's sessionStorage, keyed by origin, and
+   * restores it when the tab is selected again. That would bring back the
+   * sign-in tokens some apps keep there, so the burned sites' part is
+   * forgotten.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {function(string): boolean} isBurned
+   */
+  #forgetSessionStorage(tabs, isBurned) {
+    for (const tab of tabs) {
+      const key = tab.linkedBrowser?.permanentKey;
+      const storage = key && lazy.TabStateCache.get(key)?.storage;
+      if (!storage) {
+        continue;
+      }
+      const change = {};
+      for (const origin of Object.keys(storage)) {
+        // An origin may carry origin attributes after "^".
+        if (isBurned(siteForSpec(origin.split("^")[0]))) {
+          change[origin] = null;
+        }
+      }
+      if (Object.keys(change).length) {
+        lazy.TabStateCache.update(key, { storagechange: change });
+      }
+    }
   }
 
   /**
@@ -417,17 +453,19 @@ class nsZenFire {
 
   /**
    * @param {Set<string>} fireproofSites
-   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, failed: boolean}>}
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, keptTabs: MozTabbrowserTab[], failed: boolean}>}
    */
   async #burnTabs(fireproofSites) {
     const closed = new Set();
     const unloaded = new Set();
     const closedSites = new Set();
+    const keptTabs = [];
     let failed = false;
     for (const window of this.#windows()) {
       // Copies of tabs closed in an earlier window may already be closing
       // here; `#tabsToBurn` skips those.
-      const { close, unload } = this.#tabsToBurn(window, fireproofSites);
+      const { close, unload, kept } = this.#tabsToBurn(window, fireproofSites);
+      keptTabs.push(...kept);
       try {
         for (const tab of close) {
           closedSites.add(this.#describeTab(tab).site);
@@ -455,6 +493,7 @@ class nsZenFire {
       closedTabs: closed.size,
       unloadedTabs: unloaded.size,
       closedSites,
+      keptTabs,
       failed,
     };
   }
@@ -738,6 +777,9 @@ class nsZenFire {
           ? sites.get(site) || []
           : null,
       });
+      // Once now, and once more after the clear below, in case the
+      // unloaded pages' last storage updates arrive late.
+      this.#forgetSessionStorage(tabs.keptTabs, isBurned);
       await this.#clearSites(
         [
           ...clearedSites.map(site => job(site, siteDataFlags())),
@@ -745,6 +787,7 @@ class nsZenFire {
         ],
         failures
       );
+      this.#forgetSessionStorage(tabs.keptTabs, isBurned);
 
       // One Places call; it works in chunks. Bookmarked pages keep their
       // bookmark.

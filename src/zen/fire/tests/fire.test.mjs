@@ -81,6 +81,7 @@ function resetEnv() {
     prompt: { answer: 1, calls: [] },
     principalsError: null,
     clearedPrincipals: [],
+    tabStateCache: new Map(),
     events: [],
   };
 }
@@ -118,6 +119,18 @@ globalThis.ChromeUtils = {
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
+      // Only the parts of TabStateCache.update the module uses.
+      TabStateCache: {
+        get: key => env.tabStateCache.get(key),
+        update(key, { storagechange }) {
+          const storage = env.tabStateCache.get(key)?.storage ?? {};
+          for (const [origin, value] of Object.entries(storagechange)) {
+            if (value === null) {
+              delete storage[origin];
+            }
+          }
+        },
+      },
       SessionStore: {
         getTabState: tab => env.tabStates.get(tab),
         getClosedTabDataForWindow: window => window.closedTabs,
@@ -220,7 +233,7 @@ function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
     id,
     pinned,
     closing: false,
-    linkedBrowser: { currentURI: uri(spec) },
+    linkedBrowser: { currentURI: uri(spec), permanentKey: {} },
     hasAttribute: name => attrs.has(name),
     setAttribute: name => attrs.add(name),
     addEventListener: (type, listener) => listeners.push(listener),
@@ -554,6 +567,36 @@ test("a burn closes tabs of burned sites, unloads pinned ones, and leaves privat
 
   // Sites of closed tabs are cleared even when nothing else knew about them.
   assert.deepEqual(result.clearedSites, ["news.com", "pending.com"]);
+});
+
+test("pinned tabs of burned sites don't get their sessionStorage back", async () => {
+  resetEnv();
+  ZenFire.setFireproof("fp.com", true);
+  // SessionStore keeps an unloaded tab's sessionStorage and restores it when
+  // the tab is selected again.
+  const live = makeTab("https://example.org/app", { pinned: true });
+  const pending = makeTab("https://a.com/", {
+    pinned: true,
+    attributes: ["pending"],
+  });
+  const storageOf = tab =>
+    env.tabStateCache.get(tab.linkedBrowser.permanentKey).storage;
+  env.tabStateCache.set(live.linkedBrowser.permanentKey, {
+    storage: {
+      "https://example.org": { token: "secret" },
+      // A fireproof site's frame in the same tab keeps its storage.
+      "https://fp.com": { kept: "1" },
+    },
+  });
+  env.tabStateCache.set(pending.linkedBrowser.permanentKey, {
+    storage: { "https://www.a.com": { token: "secret" } },
+  });
+  env.windows = [browserWindow([live, pending])];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(storageOf(live), { "https://fp.com": { kept: "1" } });
+  assert.deepEqual(storageOf(pending), {});
 });
 
 test("tabs that don't close or unload don't stop the burn or count as burned", async () => {
