@@ -643,17 +643,26 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
       !triggerTab?.group?.hasAttribute("split-view-group") &&
       this.canDropElement({ isZenFolder: true }, triggerTab);
 
+    // The folder belongs to the section the menu was opened in.
+    const pinned = isFromToolbar
+      ? this.isPinnedArea(contextMenu.triggerNode)
+      : gBrowser.zenIsInPinnedSection(triggerTab ?? TabContextMenu.contextTab);
+    if (pinned) {
+      // Tabs entering a pinned folder become pinned, as with "Move to folder"
+      // or a drop. A tab already shown in the pinned section keeps its flag.
+      // An ordinary folder keeps every tab's flag, pinned ones included.
+      for (const tab of tabs) {
+        if (tab && !gBrowser.zenIsInPinnedSection(tab)) {
+          gBrowser.pinTab(tab);
+        }
+      }
+    }
+
     this.createFolder(tabs, {
       insertAfter: !canInsertBefore ? triggerTab?.group : null,
       insertBefore: canInsertBefore ? triggerTab : null,
       renameFolder: true,
-      // The folder belongs to the section the menu was opened in; grouping
-      // never changes the tabs' own pin state.
-      pinned: isFromToolbar
-        ? this.isPinnedArea(contextMenu.triggerNode)
-        : gBrowser.zenIsInPinnedSection(
-            triggerTab ?? TabContextMenu.contextTab
-          ),
+      pinned,
     });
   }
 
