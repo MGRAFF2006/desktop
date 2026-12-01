@@ -278,6 +278,7 @@ function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
     id,
     pinned,
     closing: false,
+    isConnected: true,
     linkedBrowser: { currentURI: uri(spec), permanentKey: {} },
     hasAttribute: name => attrs.has(name),
     setAttribute: name => attrs.add(name),
@@ -825,6 +826,48 @@ test("tabs of a window closed while they close aren't failures", async () => {
 
   const result = await ZenFire.burn();
 
+  assert.deepEqual(result.failures, []);
+});
+
+test("a window closed mid-burn still has its tabs' sites cleared", async () => {
+  resetEnv();
+  const first = browserWindow([makeTab("https://news.com/")]);
+  // Neither site had data when the sites were listed.
+  const second = browserWindow([
+    makeTab("https://b.com/"),
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  env.onCloseTabs = () => second.close();
+  env.windows = [first, second];
+
+  const result = await ZenFire.burn();
+
+  for (const site of ["b.com", "chat.com"]) {
+    assert.ok(
+      result.clearedSites.includes(site),
+      `${site} gets the full clear`
+    );
+  }
+});
+
+test("a synced copy unloaded with its original isn't unloaded again", async () => {
+  resetEnv();
+  const original = makeTab("https://chat.com/", { pinned: true, id: "p" });
+  const copy = makeTab("https://chat.com/", { pinned: true, id: "p" });
+  const first = browserWindow([original]);
+  const second = browserWindow([copy]);
+  // Window sync unloads the copy along with the original.
+  const unload = first.gBrowser.explicitUnloadTabs;
+  first.gBrowser.explicitUnloadTabs = async list => {
+    await unload(list);
+    copy.setAttribute("pending");
+  };
+  env.windows = [first, second];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(second.unloaded, []);
+  assert.equal(result.unloadedTabs, 1, "counted once");
   assert.deepEqual(result.failures, []);
 });
 

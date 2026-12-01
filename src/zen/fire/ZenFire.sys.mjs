@@ -613,25 +613,27 @@ class nsZenFire {
     const keptTabs = [];
     const keptSites = new Set();
     let failed = false;
-    for (const window of this.#windows()) {
+    // Choose the tabs of every window, and take their sites, before the first
+    // wait: a window closed later, or a tab unloaded or closed by the user
+    // meanwhile, may no longer say which site it showed.
+    const plans = this.#windows().map(window => {
+      const plan = this.#tabsToBurn(window, fireproofSites);
+      keptTabs.push(...plan.kept);
+      for (const tab of plan.kept) {
+        keptSites.add(this.#describeTab(tab).site);
+      }
+      for (const tab of plan.close) {
+        closedSites.add(this.#describeTab(tab).site);
+      }
+      return { window, ...plan };
+    });
+    for (const { window, close, unload } of plans) {
       // A window closed meanwhile took its tabs with it; their synced copies
       // in other windows are handled there.
       if (window.closed) {
         continue;
       }
-      // Copies of tabs closed in an earlier window may already be closing
-      // here; `#tabsToBurn` skips those.
-      const { close, unload, kept } = this.#tabsToBurn(window, fireproofSites);
-      keptTabs.push(...kept);
-      // Taken now: once unloaded, or closed by the user meanwhile, a tab
-      // may no longer say which site it showed.
-      for (const tab of kept) {
-        keptSites.add(this.#describeTab(tab).site);
-      }
       try {
-        for (const tab of close) {
-          closedSites.add(this.#describeTab(tab).site);
-        }
         // Close and unload the selected tab last. Doing it earlier would
         // move the selection to another tab that is about to close (and
         // load it) or to be unloaded.
@@ -673,6 +675,15 @@ class nsZenFire {
           }
           if (window.closed) {
             break;
+          }
+          // Planned before the first wait: the tab may have been closed
+          // since, or unloaded along with a synced copy in another window.
+          if (tab.closing || !tab.isConnected) {
+            continue;
+          }
+          if (tab.hasAttribute("pending")) {
+            unloaded.add(this.#tabKey(tab));
+            continue;
           }
           await unloadTab(window, tab);
           // A page can refuse to unload from its beforeunload handler, or
