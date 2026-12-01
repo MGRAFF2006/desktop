@@ -599,6 +599,24 @@ test("pinned tabs of burned sites don't get their sessionStorage back", async ()
   assert.deepEqual(storageOf(pending), {});
 });
 
+test("an error in the session cache doesn't stop the burn", async () => {
+  resetEnv();
+  const tab = makeTab("https://example.org/", { pinned: true });
+  env.tabStateCache.set(tab.linkedBrowser.permanentKey, {
+    get storage() {
+      throw new Error("cache broke");
+    },
+  });
+  env.historyRows = [["https://example.org/", "https://", "example.org"]];
+  env.windows = [browserWindow([tab])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(result.failures, ["session storage"]);
+  assert.deepEqual(env.removedHistory, ["https://example.org/"]);
+  assert.equal(env.globalClears.length, 1);
+});
+
 test("tabs that don't close or unload don't stop the burn or count as burned", async () => {
   resetEnv();
   // Window sync keeps a copy of each tab in every window under one id.

@@ -798,7 +798,17 @@ class nsZenFire {
       });
       // Once now, and once more after the clear below, in case the
       // unloaded pages' last storage updates arrive late.
-      this.#forgetSessionStorage(tabs.keptTabs, isBurned);
+      const forgetSessionStorage = () => {
+        try {
+          this.#forgetSessionStorage(tabs.keptTabs, isBurned);
+        } catch (error) {
+          console.error("ZenFire: could not forget session storage", error);
+          if (!failures.includes("session storage")) {
+            failures.push("session storage");
+          }
+        }
+      };
+      forgetSessionStorage();
       await this.#clearSites(
         [
           ...clearedSites.map(site => job(site, siteDataFlags())),
@@ -806,7 +816,7 @@ class nsZenFire {
         ],
         failures
       );
-      this.#forgetSessionStorage(tabs.keptTabs, isBurned);
+      forgetSessionStorage();
 
       // One Places call; it works in chunks. Bookmarked pages keep their
       // bookmark.
