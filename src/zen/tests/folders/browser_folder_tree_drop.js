@@ -6,7 +6,7 @@ add_task(async function test_tree_drop_preserves_tabs_and_selection() {
   const first = BrowserTestUtils.addTab(gBrowser, "about:blank");
   const child = BrowserTestUtils.addTab(gBrowser, "about:blank");
   const last = BrowserTestUtils.addTab(gBrowser, "about:blank");
-  const folder = gZenFolders.createFolder([child], { renameFolder: false });
+  const folder = gZenFolders.createFolder([child], { pinned: false, renameFolder: false });
   const nested = gZenFolders.createFolder([], { pinned: false, renameFolder: false });
   registerCleanupFunction(async () => {
     for (const group of [nested, folder]) {

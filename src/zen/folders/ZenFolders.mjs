@@ -644,6 +644,9 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
       insertAfter: !canInsertBefore ? triggerTab?.group : null,
       insertBefore: canInsertBefore ? triggerTab : null,
       renameFolder: true,
+      // Grouping ordinary tabs makes an ordinary folder without pinning them.
+      // An empty toolbar folder stays pinned, as upstream.
+      inheritPinned: !isFromToolbar,
     });
   }
 
@@ -765,7 +768,23 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
     return depth + height < this.#ZEN_MAX_SUBFOLDERS;
   }
 
+  /**
+   * Creates a folder holding the given tabs.
+   *
+   * Without `pinned` or `inheritPinned` this keeps the upstream contract: a
+   * pinned folder whose tabs are all pinned. An explicit `pinned` only sets
+   * the folder's own marker and keeps each tab's flag. `inheritPinned`
+   * follows the anchor's folder, or else the input tabs, and also keeps each
+   * tab's flag; it is how ordinary folders are made from ordinary tabs.
+   */
   createFolder(tabs = [], options = {}) {
+    const keepsTabPinState =
+      options.pinned !== undefined || !!options.inheritPinned;
+    if (!keepsTabPinState) {
+      for (const tab of tabs.filter(Boolean)) {
+        gBrowser.pinTab(tab);
+      }
+    }
     const filteredTabs = [
       ...new Set(
         tabs
@@ -776,11 +795,13 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
       ),
     ];
     const anchor = options.insertAfter || options.insertBefore;
+    const inheritsPinned = options.inheritPinned && !options.isLiveFolder;
     const pinned =
       options.pinned ??
-      (options.isLiveFolder ? true : undefined) ??
-      anchor?.group?.pinned ??
-      (!!filteredTabs.length && filteredTabs.every(tab => tab.pinned));
+      (inheritsPinned
+        ? (anchor?.group?.pinned ??
+          (!!filteredTabs.length && filteredTabs.every(tab => tab.pinned)))
+        : true);
     options = { ...options, pinned };
     const workspace = gZenWorkspaces.workspaceElement(
       options.workspaceId || gZenWorkspaces.activeWorkspace
@@ -823,7 +844,8 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
     gZenVerticalTabsManager.animateItemOpen(folder);
 
     folder.creating = true;
-    folder.addTabs(tabs);
+    // Pin state was settled above.
+    folder.addTabs(tabs, null, { preservePinState: true });
     folder.creating = false;
 
     // Fixes bug1953801 and bug1954689
@@ -953,7 +975,7 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
         }
       }
       if (gBrowser.isTab(adopted)) {
-        folder.addTabs([adopted]);
+        folder.addTabs([adopted], null, { preservePinState: true });
       } else {
         gBrowser.zenHandleTabMove(adopted, () => folder.appendChild(adopted));
       }
