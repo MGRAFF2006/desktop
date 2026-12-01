@@ -4,12 +4,18 @@
 "use strict";
 
 // With the square amber preset on in a light window, popups, the expanded
-// URL bar, toasts and the Library space cards follow the preset's dark
-// palette instead of the window scheme or the space's own colours.
+// URL bar, toasts and the Library (space cards, Snoozed) follow the preset's
+// dark palette instead of the window scheme or the space's own colours.
 
 const kSurface = "rgb(30, 33, 36)"; // #1e2124
 const kText = "rgb(238, 230, 216)"; // #eee6d8
 const kToastTitle = "zen-live-folder-rss-invalid-url-title";
+
+ChromeUtils.defineESModuleGetters(this, {
+  UrlbarTestUtils: "resource://testing-common/UrlbarTestUtils.sys.mjs",
+  ZenTabSnoozeStore: "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs",
+});
+UrlbarTestUtils.init(this);
 
 function themeColors(colors) {
   return colors.map((c, index) => ({
@@ -56,36 +62,77 @@ add_setup(async function () {
   gZenThemePicker.onWorkspaceChange(gZenWorkspaces.getActiveWorkspace());
 });
 
+// A closed popup can report a stale scheme, so popups are checked open.
+async function openAppMenu() {
+  const shown = BrowserTestUtils.waitForEvent(PanelUI.panel, "popupshown");
+  PanelUI.show();
+  await shown;
+  return PanelUI.panel;
+}
+
+async function closePopup(popup) {
+  const hidden = BrowserTestUtils.waitForEvent(popup, "popuphidden");
+  popup.hidePopup();
+  await hidden;
+}
+
+// Like tabs/head.js: anchor the menu to the tab with a trigger event.
+async function openTabMenu(tab) {
+  const tabMenu = document.getElementById("tabContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
+  const trigger = new Event("");
+  tab.dispatchEvent(trigger);
+  tabMenu.openPopup(tab, "end_after", 0, 0, true, false, trigger);
+  await shown;
+  return tabMenu;
+}
+
 add_task(async function test_popups_and_urlbar_follow_the_preset() {
   if (matchMedia("(forced-colors: active)").matches) {
     ok(true, "The preset leaves colours to the system in forced colours");
     return;
   }
-  const appMenu = document.getElementById("appMenu-popup");
-  const tabMenu = document.getElementById("tabContextMenu");
+  let appMenu = await openAppMenu();
   is(scheme(appMenu), "light", "Precondition: panels follow the light window");
+  await closePopup(appMenu);
 
   await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", true]] });
+  appMenu = await openAppMenu();
   is(scheme(appMenu), "dark", "The app menu panel uses the dark scheme");
-  is(scheme(tabMenu), "dark", "The tab context menu uses the dark scheme");
+  await closePopup(appMenu);
 
-  gURLBar.focus();
-  const extended = await TestUtils.waitForCondition(
-    () => gURLBar.hasAttribute("breakout-extend"),
-    "The focused URL bar extends",
-    50,
-    20
-  ).catch(() => false);
-  if (extended) {
-    is(scheme(gURLBar), "dark", "The expanded URL bar uses the dark scheme");
+  const tab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    "https://example.com/"
+  );
+  const tabMenu = await openTabMenu(tab);
+  is(scheme(tabMenu), "dark", "The tab context menu uses the dark scheme");
+  const snoozeMenu = document.getElementById("context_zenSnoozeTab");
+  if (snoozeMenu && !snoozeMenu.hasAttribute("disabled")) {
+    const snoozePopup = document.getElementById("context_zenSnoozeTabPopup");
+    const shown = BrowserTestUtils.waitForEvent(snoozePopup, "popupshown");
+    snoozeMenu.openMenu(true);
+    await shown;
+    is(scheme(snoozePopup), "dark", "The snooze submenu uses the dark scheme");
   } else {
-    todo(false, "The URL bar did not extend on focus in this layout");
+    ok(false, "The tab context menu offers the snooze submenu");
   }
-  gURLBar.blur();
-  gURLBar.view.close();
+  await closePopup(tabMenu);
+  BrowserTestUtils.removeTab(tab);
+
+  await UrlbarTestUtils.promiseAutocompleteResultPopup({
+    window,
+    waitForFocus: SimpleTest.waitForFocus,
+    value: "example",
+  });
+  info(`URL bar breakout-extend: ${gURLBar.hasAttribute("breakout-extend")}`);
+  is(scheme(gURLBar), "dark", "The open URL bar uses the dark scheme");
+  await UrlbarTestUtils.promisePopupClose(window, () => gURLBar.blur());
 
   await SpecialPowers.popPrefEnv();
+  appMenu = await openAppMenu();
   is(scheme(appMenu), "light", "Turning the preset off restores the panels");
+  await closePopup(appMenu);
 });
 
 add_task(async function test_toasts_follow_the_preset() {
@@ -159,5 +206,59 @@ add_task(async function test_library_space_cards_follow_the_preset() {
   );
   library.activeTab = "history";
   await library.updateComplete;
+  await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_library_snoozed_section_follows_the_preset() {
+  if (matchMedia("(forced-colors: active)").matches) {
+    return;
+  }
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["zen.theme.square-amber", true],
+      ["zen.library.enabled", true],
+      ["zen.library.last-tab", "history"],
+    ],
+  });
+  const id = "square-amber-surfaces";
+  await ZenTabSnoozeStore.add([
+    {
+      id,
+      url: "https://example.com/?square-amber",
+      title: "Saved page",
+      snoozedAt: Date.now(),
+      wakeAt: null,
+    },
+  ]);
+  const Library = customElements.get("zen-library");
+  const library = document.querySelector("zen-library");
+  Library.toggle("snoozed");
+  await TestUtils.waitForCondition(
+    () =>
+      Library.libraryProgress === 1 &&
+      !library.hasAttribute("transitioning") &&
+      library.activeTab === "snoozed",
+    "The library opens on the snoozed tabs"
+  );
+  const row = await TestUtils.waitForCondition(
+    () => library.querySelector("zen-library-snoozed-section .zen-library-row"),
+    "The saved tab is listed"
+  );
+  const section = row.closest("zen-library-snoozed-section");
+  is(scheme(section), "dark", "The Snoozed section uses the dark scheme");
+  is(
+    getComputedStyle(row.querySelector(".zen-library-row-title")).color,
+    kText,
+    "Snoozed rows use the preset text colour"
+  );
+
+  Library.toggle();
+  await TestUtils.waitForCondition(
+    () => !Library.isLibraryOpen && Library.libraryProgress === 0,
+    "The library settles closed"
+  );
+  library.activeTab = "history";
+  await library.updateComplete;
+  await ZenTabSnoozeStore.remove([id]);
   await SpecialPowers.popPrefEnv();
 });
