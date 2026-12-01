@@ -386,30 +386,48 @@ add_task(async function test_placed_fire_button_says_it_is_burning() {
 // Keep this task last: on a build where the burn hangs, the burning state
 // never clears and every later burn would be refused.
 add_task(async function test_closing_a_window_mid_burn_doesnt_hang_the_burn() {
+  // Opening a window can add tabs to this one (window sync); they are
+  // closed again at the end.
+  const originalTabs = new Set(gBrowser.tabs);
   const win = await BrowserTestUtils.openNewBrowserWindow();
-  await BrowserTestUtils.openNewForegroundTab(
-    win.gBrowser,
-    BURNED_PAGE + "?slow"
-  );
-  // Stand in for a tab that closes only after an animation, as Glance tabs
-  // do: asked to close, it stays open for now.
-  let askedToClose;
-  const closeRequested = new Promise(resolve => (askedToClose = resolve));
-  win.gBrowser.removeTabs = () => askedToClose();
+  try {
+    await TestUtils.waitForCondition(
+      () => win.gZenStartup?.isReady,
+      "The second window finished starting up"
+    );
+    await BrowserTestUtils.openNewForegroundTab(
+      win.gBrowser,
+      BURNED_PAGE + "?slow"
+    );
+    // Stand in for a tab that closes only after an animation, as Glance
+    // tabs do: asked to close, it stays open for now.
+    let askedToClose;
+    const closeRequested = new Promise(resolve => (askedToClose = resolve));
+    win.gBrowser.removeTabs = () => askedToClose();
 
-  const burn = ZenFire.burn();
-  await closeRequested;
-  // The window closes while the burn waits for its tab.
-  await BrowserTestUtils.closeWindow(win);
+    const burn = ZenFire.burn();
+    await closeRequested;
+    // The window closes while the burn waits for its tab.
+    await BrowserTestUtils.closeWindow(win);
 
-  const settled = await Promise.race([
-    burn.then(() => true),
-    new Promise(resolve => setTimeout(() => resolve(false), 5000)),
-  ]);
-  ok(settled, "The burn finishes although its window closed");
-  ok(!ZenFire.isBurning, "No burn is running any more");
-  ok(
-    !CustomizableUI.getWidget("zen-fire-button").disabled,
-    "The Fire button is enabled again"
-  );
+    const settled = await Promise.race([
+      burn.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+    ]);
+    ok(settled, "The burn finishes although its window closed");
+    ok(!ZenFire.isBurning, "No burn is running any more");
+    ok(
+      !CustomizableUI.getWidget("zen-fire-button").disabled,
+      "The Fire button is enabled again"
+    );
+  } finally {
+    if (!win.closed) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+    for (const tab of [...gBrowser.tabs]) {
+      if (!originalTabs.has(tab)) {
+        gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+      }
+    }
+  }
 });
