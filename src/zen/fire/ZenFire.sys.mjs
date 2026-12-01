@@ -844,10 +844,25 @@ class nsZenFire {
       }
       const isBurned = site => !!site && !fireproofSites.has(site);
 
-      for (const site of tabs.closedSites) {
+      // Closed tabs and kept (unloaded) tabs may have written data after
+      // the sites were listed, so their sites get the full clear too.
+      const tabSites = [
+        ...tabs.closedSites,
+        ...tabs.keptTabs.map(tab => this.#describeTab(tab).site),
+      ];
+      for (const site of tabSites) {
         if (site && !sites.has(site)) {
           sites.set(site, []);
         }
+      }
+
+      // Read history again: pages still loading or redirecting while the
+      // tabs closed may have recorded visits since the first read. The
+      // first read stays the fallback.
+      try {
+        pages = await this.#historyPages();
+      } catch (error) {
+        console.error("ZenFire: could not read history again", error);
       }
       const clearedSites = [...sites.keys()].filter(isBurned).sort();
       const burnedPages = (pages || []).filter(page => isBurned(page.site));

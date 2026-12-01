@@ -84,6 +84,9 @@ function resetEnv() {
     tabStateCache: new Map(),
     yields: 0,
     timeline: [],
+    historyReads: 0,
+    failHistoryRead: 0,
+    onCloseTabs: null,
     events: [],
   };
 }
@@ -101,6 +104,10 @@ globalThis.ChromeUtils = {
             // parameter.
             if (/\bLIKE\b\s(?![@:?])/i.test(sql)) {
               throw new Error("Please enter a LIKE clause with bindings");
+            }
+            env.historyReads++;
+            if (env.historyReads === env.failHistoryRead) {
+              throw new Error("history read failed");
             }
             return env.historyRows.map(([url, prefix, host]) => ({
               getResultByName: name => ({ url, prefix, host })[name],
@@ -270,6 +277,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
       currentURI: tabs[0]?.linkedBrowser.currentURI,
       tabs,
       removeTabs(list, options) {
+        env.onCloseTabs?.();
         env.events.push("close tabs");
         env.timeline.push(`close ${list.length}`);
         window.removed.push({ list, options });
@@ -588,6 +596,49 @@ test("sites with data are cleared at most 4 at a time", async () => {
   assert.equal(env.clearedSites.length, 9);
 });
 
+test("a kept pinned tab's site gets the full clear even without data when listed", async () => {
+  resetEnv();
+  // Its page may write a cookie before it unloads.
+  env.windows = [
+    browserWindow([makeTab("https://quiet.com/app", { pinned: true })]),
+  ];
+
+  await ZenFire.burn();
+
+  const quiet = env.clearedSites.filter(entry => entry.site === "quiet.com");
+  assert.equal(quiet.length, 1);
+  assert.equal(quiet[0].flags & CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_COOKIES);
+});
+
+test("history recorded while tabs close is burned too", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  // A redirect finishing while the tabs close records another visit.
+  env.onCloseTabs = () =>
+    env.historyRows.push(["https://late.com/x", "https://", "late.com"]);
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory.sort(), [
+    "https://a.com/",
+    "https://late.com/x",
+  ]);
+  assert.ok(result.historySites.includes("late.com"));
+});
+
+test("if history can't be read again after the tabs close, the first read is used", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  env.failHistoryRead = 2;
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory, ["https://a.com/"]);
+  assert.deepEqual(result.failures, []);
+});
+
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {
   resetEnv();
   ZenFire.setFireproof("example.org", true);
@@ -705,7 +756,14 @@ test("a burn closes tabs of burned sites, unloads pinned ones, and leaves privat
   assert.equal(result.unloadedTabs, 2);
 
   // Sites of closed tabs are cleared even when nothing else knew about them.
-  assert.deepEqual(result.clearedSites, ["news.com", "pending.com"]);
+  // Closed tabs' sites and kept tabs' sites, even without listed data.
+  assert.deepEqual(result.clearedSites, [
+    "chat.com",
+    "docs.com",
+    "news.com",
+    "old.com",
+    "pending.com",
+  ]);
 });
 
 test("pinned tabs of burned sites don't get their sessionStorage back", async () => {
@@ -777,7 +835,7 @@ test("tabs that don't close or unload don't stop the burn or count as burned", a
 
   assert.equal(result.closedTabs, 1, "the tab still open isn't counted");
   assert.equal(result.unloadedTabs, 0, "the refusing tab isn't counted");
-  assert.deepEqual(result.clearedSites, ["glance.com", "news.com"]);
+  assert.deepEqual(result.clearedSites, ["chat.com", "glance.com", "news.com"]);
   // Their pages stayed live while their data was cleared.
   assert.ok(result.failures.includes("tabs"), "the burn reports it");
 });
