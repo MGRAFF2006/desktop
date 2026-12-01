@@ -239,9 +239,8 @@ globalThis.Services = {
   },
 };
 
-const { ZenFire, ZenFireWidget, FIREPROOF_PERMISSION } = await import(
-  "../ZenFire.sys.mjs"
-);
+const { ZenFire, ZenFireWidget, FIREPROOF_PERMISSION } =
+  await import("../ZenFire.sys.mjs");
 
 // A toolbar button node; Fluent sets its label and tooltip.
 function buttonNode() {
@@ -733,6 +732,42 @@ test("a window closed while its tab is closing doesn't hang the burn", async () 
   assert.ok(settled, "the burn finishes");
   assert.equal(ZenFire.isBurning, false);
   assert.equal(env.fireWidget.disabled, false, "the Fire button is enabled");
+});
+
+test("an unload that never settles doesn't hang the burn", async () => {
+  resetEnv();
+  const window = browserWindow([
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  // Firefox's permit-unload promise never settles once its window closed.
+  window.gBrowser.explicitUnloadTabs = () => new Promise(() => {});
+  env.windows = [window];
+
+  const result = await Promise.race([
+    ZenFire.burn(),
+    new Promise(resolve => setTimeout(() => resolve("hung"), 500)),
+  ]);
+
+  assert.notEqual(result, "hung", "the burn finishes");
+  assert.ok(result.failures.includes("tabs"), "the stuck tab is reported");
+  assert.equal(ZenFire.isBurning, false);
+});
+
+test("a window closed during the burn is skipped", async () => {
+  resetEnv();
+  const first = browserWindow([makeTab("https://news.com/")]);
+  const second = browserWindow([
+    makeTab("https://b.com/"),
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  // The second window closes while the first one's tabs close.
+  env.onCloseTabs = () => (second.closed = true);
+  env.windows = [first, second];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(second.removed, [], "its tabs aren't closed");
+  assert.deepEqual(second.unloaded, [], "its tabs aren't unloaded");
 });
 
 test("the Fire button says a burn is running", async () => {

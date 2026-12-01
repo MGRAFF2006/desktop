@@ -62,8 +62,9 @@ function labelFireButton(node, burning) {
   );
 }
 
-// Glance closes its tabs after an animation, and a page may refuse to unload,
-// so closing tabs waits at most this long before clearing data anyway.
+// Glance closes its tabs after an animation, a page may refuse to unload, and
+// an unload never finishes once its window has closed, so closing or
+// unloading a tab waits at most this long before clearing data anyway.
 const TAB_CLOSE_TIMEOUT_MS = 2000;
 
 // The confirmation names at most this many fireproof sites.
@@ -548,6 +549,11 @@ class nsZenFire {
     const keptSites = new Set();
     let failed = false;
     for (const window of this.#windows()) {
+      // A window closed meanwhile took its tabs with it; their synced copies
+      // in other windows are handled there.
+      if (window.closed) {
+        continue;
+      }
       // Copies of tabs closed in an earlier window may already be closing
       // here; `#tabsToBurn` skips those.
       const { close, unload, kept } = this.#tabsToBurn(window, fireproofSites);
@@ -575,6 +581,9 @@ class nsZenFire {
           if (i) {
             await yieldToEventLoop();
           }
+          if (window.closed) {
+            break;
+          }
           // Synced copies of these tabs in this window may have closed with
           // an earlier batch.
           const batch = close
@@ -597,7 +606,17 @@ class nsZenFire {
           if (i || close.length) {
             await yieldToEventLoop();
           }
-          await window.gBrowser.explicitUnloadTabs([tab]);
+          if (window.closed) {
+            break;
+          }
+          // Firefox's permit-unload promise never settles once its window
+          // has closed, so the wait is bounded like the wait for closing.
+          await Promise.race([
+            window.gBrowser.explicitUnloadTabs([tab]),
+            new Promise(resolve =>
+              lazy.setTimeout(resolve, TAB_CLOSE_TIMEOUT_MS)
+            ),
+          ]);
           // A page can refuse to unload from its beforeunload handler, or
           // the unload can be blocked for the whole window. Its page then
           // stays live while its data is cleared and can write it back.
