@@ -3,6 +3,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import { nsZenMultiWindowFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
+import {
+  prefersLightText,
+  readableScheme,
+  readableTextColor,
+} from "resource:///modules/zen/ZenThemeContrast.mjs";
 
 const kMinLayerAlpha = 0.2;
 const kMaxLayerAlpha = 0.88;
@@ -1711,24 +1716,6 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return this.#colorStop(this.#colorToRGB(color), forToolbar);
   }
 
-  luminance([r, g, b]) {
-    // These magic numbers are extracted from the wikipedia article on relative luminance
-    // https://en.wikipedia.org/wiki/Relative_luminance
-    var a = [r, g, b].map(v => {
-      v /= 255;
-      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-    });
-    return a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722;
-  }
-
-  contrastRatio(rgb1, rgb2) {
-    const lum1 = this.luminance(rgb1);
-    const lum2 = this.luminance(rgb2);
-    const brightest = Math.max(lum1, lum2);
-    const darkest = Math.min(lum1, lum2);
-    return (brightest + 0.05) / (darkest + 0.05);
-  }
-
   blendColors(rgb1, rgb2, percentage) {
     const p = percentage / 100;
     return [
@@ -1806,27 +1793,63 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return layers.join(", ");
   }
 
-  shouldBeDarkMode(accentColor) {
+  // The colour a theme colour is painted as behind the sidebar text. Where the
+  // window is translucent the backdrop is unknown, so the colour is taken as
+  // it was picked.
+  #textBackground(rgb, isCustom = false) {
+    if (isCustom || this.canBeTransparent) {
+      return rgb;
+    }
+    return this.compositeOverUnderlay(rgb, this.#paintAlpha(true));
+  }
+
+  /**
+   * Every colour the sidebar text of a theme can be drawn on. Text can sit
+   * over any part of the gradient, so each of its colours counts.
+   *
+   * @param {Array} colors - The theme's gradient colours.
+   * @returns {number[][]} Painted [r, g, b] backgrounds.
+   */
+  toolbarTextBackgrounds(colors) {
+    const themedColors = this.themedColors(colors);
+    if (!themedColors.length) {
+      return [this.getToolbarModifiedBaseRaw().slice(0, 3)];
+    }
+    return themedColors.map(color =>
+      this.#textBackground(this.#colorToRGB(color), color.isCustom)
+    );
+  }
+
+  /**
+   * Whether the toolbar should use the dark scheme (light text).
+   *
+   * @param {number[]} accentColor - The theme's dominant colour.
+   * @param {number[][]} backgrounds - From toolbarTextBackgrounds.
+   * @returns {boolean}
+   */
+  shouldBeDarkMode(accentColor, backgrounds) {
     if (Services.prefs.getBoolPref("zen.theme.use-system-colors")) {
       return this.isDarkMode;
     }
 
-    const bg = this.canBeTransparent
-      ? accentColor
-      : this.compositeOverUnderlay(accentColor);
-    const titles = this.titleColors(accentColor);
+    // The preferred scheme is the one that reads best on the dominant colour.
+    // The bias lowers the dark text candidate to favour the dark scheme where
+    // a translucent window lets the desktop show through.
     const bias = this.canBeTransparent ? parseFloat(this.darkModeBias) || 0 : 0;
-    const darkText = this.blendColors(titles.dark, bg, kTextOpacity * 100);
-    const lightText = this.blendColors(
-      titles.light,
-      bg,
-      (kTextOpacity - bias) * 100
+    const preferLight = prefersLightText(
+      accentColor,
+      [this.#textBackground(accentColor)],
+      {
+        tint: kTextTint,
+        opacity: kTextOpacity,
+        darkTextOpacity: kTextOpacity - bias,
+      }
     );
-
-    const darkContrast = this.contrastRatio(bg, darkText);
-    const lightContrast = this.contrastRatio(bg, lightText);
-
-    return darkContrast > lightContrast;
+    return readableScheme(accentColor, backgrounds, {
+      preferLight,
+      tint: kTextTint,
+      opacity: kTextOpacity,
+    });
   }
 
   static getTheme(
@@ -1928,19 +1951,18 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return `rgb(${r}, ${g}, ${b})`;
   }
 
-  titleColors(accentColor) {
-    return {
-      light: this.blendColors(accentColor, [0, 0, 0], kTextTint * 100),
-      dark: this.blendColors(accentColor, [255, 255, 255], kTextTint * 100),
-    };
-  }
-
   // The toolbar text colour as a style map, for the window, space elements
-  // and library previews alike.
-  toolbarTextStyles(accentColor, isDarkMode) {
-    const titles = this.titleColors(accentColor);
-    const [r, g, b] = isDarkMode ? titles.dark : titles.light;
-    return { "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${kTextOpacity})` };
+  // and library previews alike. It is the accent-tinted text Zen prefers,
+  // made more opaque and less tinted only as far as needed for WCAG AA
+  // against every background.
+  toolbarTextStyles(accentColor, isDarkMode, backgrounds) {
+    const { rgb, opacity } = readableTextColor(accentColor, backgrounds, {
+      light: isDarkMode,
+      tint: kTextTint,
+      opacity: kTextOpacity,
+    });
+    const [r, g, b] = rgb;
+    return { "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${opacity})` };
   }
 
   getMostDominantColor(allColors) {
@@ -2213,11 +2235,17 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
               1
             ) === 0;
 
+          const textBackgrounds =
+            browser.gZenThemePicker.toolbarTextBackgrounds(
+              workspaceTheme.gradientColors
+            );
           let isDarkMode = isDarkModeWindow;
           if (!isDefaultTheme && !this.isLegacyVersion) {
             // Check for the primary color
-            isDarkMode =
-              browser.gZenThemePicker.shouldBeDarkMode(dominantColor);
+            isDarkMode = browser.gZenThemePicker.shouldBeDarkMode(
+              dominantColor,
+              textBackgrounds
+            );
             docElement.setAttribute("zen-should-be-dark-mode", isDarkMode);
             browser.gZenThemePicker.panel.removeAttribute(
               "invalidate-controls"
@@ -2237,7 +2265,11 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
             this.getAccentColorForUI(dominantColor, isDarkMode)
           );
           for (const [property, value] of Object.entries(
-            browser.gZenThemePicker.toolbarTextStyles(dominantColor, isDarkMode)
+            browser.gZenThemePicker.toolbarTextStyles(
+              dominantColor,
+              isDarkMode,
+              textBackgrounds
+            )
           )) {
             docElement.style.setProperty(property, value);
           }
@@ -2541,16 +2573,17 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     if (isDefaultTheme) {
       dominantColor = this.getNativeAccentColor();
     }
+    const textBackgrounds = this.toolbarTextBackgrounds(colors);
     let isDarkMode = this.isDarkMode;
     let isExplicitMode = false;
     if (!isDefaultTheme && !this.isLegacyVersion) {
       // Check for the primary color
-      isDarkMode = this.shouldBeDarkMode(dominantColor);
+      isDarkMode = this.shouldBeDarkMode(dominantColor, textBackgrounds);
       isExplicitMode = true;
     }
     const primaryColor = this.getAccentColorForUI(dominantColor, isDarkMode);
     const paletteStyles = {
-      ...this.toolbarTextStyles(dominantColor, isDarkMode),
+      ...this.toolbarTextStyles(dominantColor, isDarkMode, textBackgrounds),
       "--zen-primary-color": primaryColor,
     };
     const rendered = {

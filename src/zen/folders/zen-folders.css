@@ -288,7 +288,7 @@ zen-folder[collapsed] > .tab-group-container {
 
 .tab-list-item-secondary-label {
   opacity: 0.6;
-  font-size: 0.7em;
+  font-size: x-small;
   font-weight: 500;
 }
 

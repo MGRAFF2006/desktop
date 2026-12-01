@@ -106,7 +106,11 @@
 
     // Folders
     cmd_zenOpenFolderCreation: () =>
-      gZenFolders.createFolder([], { renameFolder: true }),
+      gZenFolders.createFolder([], {
+        renameFolder: true,
+        // Without a trigger, the selected tab tells which section is in use.
+        pinned: gBrowser.zenIsInPinnedSection(gBrowser.selectedTab),
+      }),
     cmd_zenNewLiveFolder: event =>
       lazy.ZenLiveFoldersManager.handleEvent(event),
 
