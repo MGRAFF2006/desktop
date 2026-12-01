@@ -34,6 +34,8 @@ support-files = [
 
 ["browser_folder_multiselected.js"]
 
+["browser_folder_move_into_pinned.js"]
+
 ["browser_folder_new_folder_area.js"]
 
 ["browser_folder_owner_tabs.js"]
