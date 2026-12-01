@@ -56,11 +56,22 @@
       this.listenForEvents();
       this.updateAllThemeBasics();
       if (!this._inMainBrowserWindow && document.l10n) {
-        // Page Info localizes its root style attribute, replacing inline colors.
-        document.l10n.ready.then(() => {
-          if (!window.closed) {
+        // Page Info localizes its root style attribute (data-l10n-attrs).
+        // Every root translation, including the retitle once the page data
+        // arrives, replaces or removes that attribute and the inline theme
+        // with it, so reapply the theme whenever it disappears.
+        const root = document.documentElement;
+        const observer = new MutationObserver(() => {
+          if (!root.style.getPropertyValue("--zen-primary-color")) {
             this.updateAllThemeBasics();
           }
+        });
+        observer.observe(root, {
+          attributes: true,
+          attributeFilter: ["style"],
+        });
+        window.addEventListener("unload", () => observer.disconnect(), {
+          once: true,
         });
       }
     },

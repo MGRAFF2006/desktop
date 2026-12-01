@@ -13,6 +13,9 @@ add_task(async function test_global_media_gain_controls() {
       ["full-screen-api.allow-trusted-requests-only", false],
       ["full-screen-api.transition-duration.enter", "0 0"],
       ["full-screen-api.transition-duration.leave", "0 0"],
+      // Without a window manager (headless Xvfb CI) the widget never reports
+      // a fullscreen size change, so requestFullscreen() would never settle.
+      ["full-screen-api.ignore-widgets", true],
     ],
   });
   const originalTab = gBrowser.selectedTab;

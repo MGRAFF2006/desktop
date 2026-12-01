@@ -9,6 +9,8 @@ add_task(async function test_Private_Mode() {
       ["privacy.userContext.enabled", true],
       ["zen.testing.enabled", false],
       ["zen.urlbar.open-on-startup", false],
+      // The private window should open on the Zen empty tab, not the start page.
+      ["zen.urlbar.replace-newtab", true],
     ],
   });
 

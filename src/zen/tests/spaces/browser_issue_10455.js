@@ -35,6 +35,9 @@ add_task(async function test_Issue_10455_Dont_Close() {
       ["browser.tabs.closeWindowWithLastTab", false],
       ["zen.testing.enabled", false],
       ["zen.window-sync.enabled", false],
+      // Closing the last tab must fall back to the Zen empty tab rather than
+      // the start page that new tabs open by default.
+      ["zen.urlbar.replace-newtab", true],
     ],
   });
 
