@@ -143,7 +143,11 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
   }
 
   #entryFor(tab, wakeAt, now) {
-    const folder = tab.group?.isZenFolder ? tab.group : null;
+    // A tab in a split view sits in the split's group, inside the folder.
+    const group = tab.group?.hasAttribute("split-view-group")
+      ? tab.group.group
+      : tab.group;
+    const folder = group?.isZenFolder ? group : null;
     return {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
       url: this.#urlOf(tab),

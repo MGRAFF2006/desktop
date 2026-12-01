@@ -486,6 +486,7 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
   const calls = [];
   const tabs = [];
   const toasts = [];
+  const stored = [];
   const gBrowser = {
     addTrustedTab(url, options) {
       const tab = { url, options, pinned: false };
@@ -498,6 +499,8 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
       tab.pinned = true;
       calls.push(["pinTab"]);
     },
+    getIcon: () => null,
+    removeTabs: closing => calls.push(["removeTabs", closing.length]),
     selectedTab: null,
   };
   const context = loadModule("../ZenTabSnooze.mjs", {
@@ -506,7 +509,9 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
       defineESModuleGetters(target) {
         Object.assign(target, {
           ZenTabSnoozeModel: model,
-          ZenTabSnoozeStore: {},
+          ZenTabSnoozeStore: {
+            add: async entries => stored.push(...entries),
+          },
           ContextualIdentityService: {
             getPublicIdentityFromId: id =>
               id === 2 ? { userContextId: 2 } : null,
@@ -515,9 +520,12 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
       },
     },
     window: {},
+    Services: { uuid: { generateUUID: () => "{0000-snoozed}" } },
+    PrivateBrowsingUtils: { isWindowPrivate: () => false },
     document: { getElementById: id => (folder?.id === id ? folder : null) },
     gBrowser,
     gZenWorkspaces: {
+      privateWindowOrDisabled: false,
       workspaceEnabled: true,
       activeWorkspace: "active",
       getWorkspaceFromId: id => (spaces.includes(id) ? { uuid: id } : null),
@@ -532,7 +540,22 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
     calls,
     tabs,
     toasts,
+    stored,
     gBrowser,
+  };
+}
+
+function openTab({ group = null, pinned = false } = {}) {
+  return {
+    group,
+    pinned,
+    label: "Example",
+    userContextId: 0,
+    closing: false,
+    isConnected: true,
+    linkedBrowser: { currentURI: { spec: "https://example.com/" } },
+    hasAttribute: () => false,
+    getAttribute: name => (name === "zen-workspace-id" ? "space-1" : null),
   };
 }
 
@@ -623,4 +646,33 @@ test("a tab that fails to open stays snoozed", () => {
   harness.gBrowser.addTrustedTab = () => null;
   same(harness.snooze.restoreEntries([entry()]), []);
   same(harness.toasts, []);
+});
+
+test("a tab snoozed from a split view keeps the folder the split is in", async () => {
+  const folder = { id: "folder-1", isZenFolder: true, isLiveFolder: false };
+  const split = {
+    isZenFolder: false,
+    group: folder,
+    hasAttribute: name => name === "split-view-group",
+  };
+  const harness = windowHarness();
+  await harness.snooze.snoozeTabs(
+    [openTab({ group: split, pinned: true })],
+    "until-reopened"
+  );
+  same(
+    harness.stored.map(item => [item.folderId, item.pinned]),
+    [["folder-1", true]]
+  );
+
+  const loose = windowHarness();
+  await loose.snooze.snoozeTabs(
+    [openTab({ group: { ...split, group: null } })],
+    "until-reopened"
+  );
+  same(
+    loose.stored.map(item => item.folderId),
+    [null],
+    "a split outside any folder"
+  );
 });
