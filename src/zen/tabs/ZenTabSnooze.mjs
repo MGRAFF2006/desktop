@@ -239,14 +239,21 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     if (entry.icon) {
       gBrowser.setIcon(tab, entry.icon);
     }
+    let spaceId = null;
+    if (gZenWorkspaces.workspaceEnabled) {
+      // A deleted space falls back to the one in use.
+      spaceId = gZenWorkspaces.getWorkspaceFromId(entry.workspaceId)
+        ? entry.workspaceId
+        : gZenWorkspaces.activeWorkspace;
+      // An unloaded tab only gets a space once its browser is inserted, and
+      // moveTabToWorkspace() leaves the attribute alone for a tab already in
+      // that space's container, so set it here.
+      tab.setAttribute("zen-workspace-id", spaceId);
+    }
     if (entry.pinned) {
       gBrowser.pinTab(tab);
     }
-    if (gZenWorkspaces.workspaceEnabled) {
-      // A deleted space falls back to the one in use.
-      const spaceId = gZenWorkspaces.getWorkspaceFromId(entry.workspaceId)
-        ? entry.workspaceId
-        : gZenWorkspaces.activeWorkspace;
+    if (spaceId) {
       gZenWorkspaces.moveTabToWorkspace(tab, spaceId);
       const folder = entry.folderId
         ? document.getElementById(entry.folderId)

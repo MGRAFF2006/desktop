@@ -513,7 +513,16 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
   const stored = [];
   const gBrowser = {
     addTrustedTab(url, options) {
-      const tab = { url, options, pinned: false };
+      const tab = {
+        url,
+        options,
+        pinned: false,
+        // Like Zen, an unloaded tab gets no space of its own until its
+        // browser is inserted; moveTabToWorkspace() doesn't set one either
+        // when the tab is already in that space's container.
+        setAttribute: (name, value) =>
+          calls.push(["setAttribute", name, value]),
+      };
       tabs.push(tab);
       calls.push(["addTrustedTab", url]);
       return tab;
@@ -612,6 +621,7 @@ test("a woken tab reopens unloaded in its space and folder, pinned as before", (
   same(harness.calls, [
     ["addTrustedTab", "https://example.com/"],
     ["setIcon", "data:image/png;base64,AAAA"],
+    ["setAttribute", "zen-workspace-id", "space-1"],
     ["pinTab"],
     ["moveTabToWorkspace", "space-1"],
     ["addTabs", 1],
@@ -632,6 +642,7 @@ test("a deleted space, folder or container falls back without losing the tab", (
   assert.equal(harness.tabs[0].options.userContextId, 0);
   same(harness.calls, [
     ["addTrustedTab", "https://example.com/"],
+    ["setAttribute", "zen-workspace-id", "active"],
     ["moveTabToWorkspace", "active"],
   ]);
   assert.equal(harness.gBrowser.selectedTab, harness.tabs[0]);
