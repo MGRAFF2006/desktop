@@ -40,6 +40,7 @@ add_task(async function test_snooze_closes_the_tab_and_wake_brings_it_back() {
   const selected = gBrowser.selectedTab;
   const tab = await openPage();
   const spaceId = tab.getAttribute("zen-workspace-id");
+  const title = tab.label;
 
   Assert.ok(gZenTabSnooze.canSnooze(tab), "an ordinary page can be snoozed");
   const closed = BrowserTestUtils.waitForTabClosing(tab);
@@ -70,6 +71,7 @@ add_task(async function test_snooze_closes_the_tab_and_wake_brings_it_back() {
     "it is back in its space"
   );
   Assert.ok(!woken.linkedPanel, "it stays unloaded until it is used");
+  Assert.equal(woken.label, title, "it keeps its title while unloaded");
   Assert.deepEqual(
     await ZenTabSnoozeStore.getEntries(),
     [],

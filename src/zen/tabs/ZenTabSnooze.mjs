@@ -236,6 +236,15 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
   }
 
   #placeRestoredTab(tab, entry) {
+    if (entry.title) {
+      // Zen ignores the lazyTabTitle label of a tab whose window sync state
+      // isn't set up yet, which left woken tabs called "New Tab". Session
+      // restore sets the title of unloaded tabs the same way.
+      gBrowser.setInitialTabTitle(tab, entry.title, {
+        isContentTitle: true,
+        _zenChangeLabelFlag: true,
+      });
+    }
     if (entry.icon) {
       gBrowser.setIcon(tab, entry.icon);
     }
