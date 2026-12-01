@@ -531,8 +531,8 @@ function windowHarness({
       calls.push(["addTrustedTab", url]);
       return tab;
     },
-    setInitialTabTitle: (tab, title, options) =>
-      calls.push(["setInitialTabTitle", title, options]),
+    _setTabLabel: (tab, title, options) =>
+      calls.push(["_setTabLabel", title, options]),
     setIcon: (tab, icon) => calls.push(["setIcon", icon]),
     pinTab: tab => {
       tab.pinned = true;
@@ -630,7 +630,7 @@ test("a woken tab reopens unloaded in its space and folder, pinned as before", (
   same(harness.calls, [
     ["addTrustedTab", "https://example.com/"],
     [
-      "setInitialTabTitle",
+      "_setTabLabel",
       "Example",
       { isContentTitle: true, _zenChangeLabelFlag: true },
     ],
@@ -657,7 +657,7 @@ test("a deleted space, folder or container falls back without losing the tab", (
   same(harness.calls, [
     ["addTrustedTab", "https://example.com/"],
     [
-      "setInitialTabTitle",
+      "_setTabLabel",
       "Example",
       { isContentTitle: true, _zenChangeLabelFlag: true },
     ],
