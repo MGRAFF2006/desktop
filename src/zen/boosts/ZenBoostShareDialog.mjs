@@ -292,7 +292,8 @@ export class nsZenBoostShareDialog {
   setScreenshotHidden(hidden) {
     this.hideScreenshot = hidden;
     this.$(".zbs-card").toggleAttribute("screenshot-hidden", hidden);
-    this.$("#zbs-hide-screenshot").setAttribute("checked", String(hidden));
+    // Menu checkboxes show a checkmark whenever the attribute is present.
+    this.$("#zbs-hide-screenshot").toggleAttribute("checked", hidden);
   }
 
   /**

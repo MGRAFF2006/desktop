@@ -5,4 +5,7 @@
 EXTRA_JS_MODULES.zen += [
     "ZenTabRenamer.mjs",
     "ZenTabShortcutHints.mjs",
+    "ZenTabSnooze.mjs",
+    "ZenTabSnoozeModel.sys.mjs",
+    "ZenTabSnoozeStore.sys.mjs",
 ]
