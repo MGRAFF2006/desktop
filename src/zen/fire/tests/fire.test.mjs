@@ -79,6 +79,8 @@ function resetEnv() {
     globalClears: [],
     notifications: [],
     prompt: { answer: 1, calls: [] },
+    principalsError: null,
+    events: [],
   };
 }
 resetEnv();
@@ -107,6 +109,10 @@ globalThis.ChromeUtils = {
       },
       PrincipalsCollector: class {
         async getAllPrincipals() {
+          env.events.push("collect");
+          if (env.principalsError) {
+            throw env.principalsError;
+          }
           return env.principals;
         }
       },
@@ -232,6 +238,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
       currentURI: tabs[0]?.linkedBrowser.currentURI,
       tabs,
       removeTabs(list, options) {
+        env.events.push("close tabs");
         window.removed.push({ list, options });
         for (const tab of list) {
           // Glance finishes closing its tabs later; this one never does.
@@ -535,6 +542,32 @@ test("a dialog accepted while another window burns shows no failure", async () =
   assert.equal(await ZenFire.confirmAndBurn(window), false);
   assert.deepEqual(window.toasts, []);
   assert.ok(await otherBurn, "The other burn ran");
+});
+
+test("a failure to list sites with data doesn't abort the burn", async () => {
+  resetEnv();
+  env.principalsError = new Error("listOrigins failed");
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  const window = browserWindow([makeTab("https://news.com/")]);
+  window.closedTabs = [
+    { closedId: 1, state: { entries: [{ url: "https://a.com/" }] } },
+  ];
+  env.windows = [window];
+
+  const result = await ZenFire.burn();
+
+  // Sites are listed before any tab closes.
+  assert.deepEqual(env.events, ["collect", "close tabs"]);
+  assert.ok(result.failures.includes("site data"));
+  // Everything else still runs.
+  assert.deepEqual(
+    env.clearedSites.map(entry => entry.site),
+    ["news.com"],
+    "the closed tab's site is still cleared"
+  );
+  assert.deepEqual(env.removedHistory, ["https://a.com/"]);
+  assert.deepEqual(env.forgottenTabs, [[1, window]]);
+  assert.equal(env.globalClears.length, 1);
 });
 
 test("fireproof marks are kept per site in the permission manager", () => {

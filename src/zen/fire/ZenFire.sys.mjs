@@ -560,8 +560,19 @@ class nsZenFire {
       const fireproofSites = this.fireproofSites();
       const failures = [];
 
-      // Tabs go first, so no live page writes its data back after it is
-      // cleared.
+      // List the sites with data before closing anything, so a failure here
+      // can't leave closed tabs behind an unfinished burn. The rest still runs
+      // and the failure is reported.
+      let sites = new Set();
+      try {
+        sites = await this.#sitesWithStorage();
+      } catch (error) {
+        console.error("ZenFire: could not list sites with data", error);
+        failures.push("site data");
+      }
+
+      // Tabs go before any clearing, so no live page writes its data back
+      // after it is cleared.
       const tabs = await this.#burnTabs(fireproofSites);
       if (tabs.failed) {
         failures.push("tabs");
@@ -573,7 +584,6 @@ class nsZenFire {
       }
       const isBurned = site => !!site && !fireproofSites.has(site);
 
-      const sites = await this.#sitesWithStorage();
       for (const site of tabs.closedSites) {
         sites.add(site);
       }
