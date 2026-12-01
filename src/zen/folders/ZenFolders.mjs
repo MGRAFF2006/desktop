@@ -277,6 +277,9 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
         const menuItem = document.createXULElement("menuitem");
         menuItem.setAttribute("label", group.label);
         menuItem.classList.add("context-zen-move-to-folder-item");
+        // Folder names are user text, so the menu derives their accesskeys
+        // like "New Folder" has one.
+        menuItem.toggleAttribute("auto-accesskey", true);
         if (icon) {
           menuItem.setAttribute("image", icon);
         }
