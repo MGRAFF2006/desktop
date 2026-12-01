@@ -85,6 +85,7 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
    * @returns {string|undefined}
    */
   #urlOf(tab) {
+    tab = this.#copyShowingPage(tab);
     const url = tab.linkedBrowser?.currentURI?.spec;
     if (url !== "about:blank" || !tab.hasAttribute("pending")) {
       return url;
@@ -95,6 +96,26 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     } catch {
       return url;
     }
+  }
+
+  /**
+   * With window sync, a tab has a copy in each window, but only the window
+   * showing it holds its page; the other copies have about:blank.
+   *
+   * @param {MozTabbrowserTab} tab
+   * @returns {MozTabbrowserTab} The copy that holds the page, or the tab.
+   */
+  #copyShowingPage(tab) {
+    if (tab._zenContentsVisible || !tab.id) {
+      return tab;
+    }
+    for (const win of Services.wm.getEnumerator("navigator:browser")) {
+      const copy = win.closed ? null : win.document.getElementById(tab.id);
+      if (copy?._zenContentsVisible) {
+        return copy;
+      }
+    }
+    return tab;
   }
 
   /**

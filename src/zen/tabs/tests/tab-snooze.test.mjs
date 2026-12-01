@@ -506,7 +506,11 @@ test("waking keeps entries the window could not reopen", async () => {
 
 // Window side: reopening tabs where they came from.
 
-function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
+function windowHarness({
+  spaces = ["space-1", "active"],
+  folder = null,
+  windows = [],
+} = {}) {
   const calls = [];
   const tabs = [];
   const toasts = [];
@@ -555,7 +559,10 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
       },
     }),
     window: {},
-    Services: { uuid: { generateUUID: () => "{0000-snoozed}" } },
+    Services: {
+      uuid: { generateUUID: () => "{0000-snoozed}" },
+      wm: { getEnumerator: () => windows },
+    },
     PrivateBrowsingUtils: { isWindowPrivate: () => false },
     document: { getElementById: id => (folder?.id === id ? folder : null) },
     gBrowser,
@@ -722,4 +729,28 @@ test("a tab snoozed from a split view keeps the folder the split is in", async (
     [null],
     "a split outside any folder"
   );
+});
+
+test("a synced tab shown in another window is snoozed with that window's page", async () => {
+  // With window sync, only the window showing a tab holds its page; the
+  // other windows' copies of the tab have about:blank.
+  const shown = { ...openTab(), id: "sync-1", _zenContentsVisible: true };
+  const copy = {
+    ...openTab(),
+    id: "sync-1",
+    linkedBrowser: { currentURI: { spec: "about:blank" } },
+  };
+  const harness = windowHarness({
+    windows: [
+      { closed: false, document: { getElementById: () => copy } },
+      { closed: false, document: { getElementById: () => shown } },
+    ],
+  });
+  assert.equal(harness.snooze.canSnooze(copy), true);
+  await harness.snooze.snoozeTabs([copy], "until-reopened");
+  same(
+    harness.stored.map(item => item.url),
+    ["https://example.com/"]
+  );
+  same(harness.calls.at(-1), ["removeTabs", 1]);
 });
