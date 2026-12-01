@@ -90,10 +90,16 @@ globalThis.ChromeUtils = {
     Object.assign(target, {
       PlacesUtils: {
         promiseDBConnection: async () => ({
-          execute: async () =>
-            env.historyRows.map(([url, prefix, host]) => ({
+          execute: async sql => {
+            // Sqlite.sys.mjs refuses a LIKE pattern that isn't a bound
+            // parameter.
+            if (/\bLIKE\b\s(?![@:?])/i.test(sql)) {
+              throw new Error("Please enter a LIKE clause with bindings");
+            }
+            return env.historyRows.map(([url, prefix, host]) => ({
               getResultByName: name => ({ url, prefix, host })[name],
-            })),
+            }));
+          },
         }),
         history: {
           remove: async urls => env.removedHistory.push(...urls),

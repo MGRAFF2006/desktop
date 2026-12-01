@@ -475,10 +475,12 @@ class nsZenFire {
    */
   async #removeHistory(isBurned) {
     const db = await lazy.PlacesUtils.promiseDBConnection();
+    // Sqlite.sys.mjs only runs a LIKE whose pattern is a bound parameter.
     const rows = await db.execute(
       `SELECT p.url, o.prefix, o.host
        FROM moz_places p JOIN moz_origins o ON o.id = p.origin_id
-       WHERE o.prefix LIKE 'http%'`
+       WHERE o.prefix LIKE :web`,
+      { web: "http%" }
     );
     const siteOfOrigin = new Map();
     const urls = [];
