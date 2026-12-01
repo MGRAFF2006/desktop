@@ -517,19 +517,25 @@ class nsZenFire {
 
   /**
    * @param {Set<string>} fireproofSites
-   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, keptTabs: MozTabbrowserTab[], failed: boolean}>}
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, keptTabs: MozTabbrowserTab[], keptSites: Set<string>, failed: boolean}>}
    */
   async #burnTabs(fireproofSites) {
     const closed = new Set();
     const unloaded = new Set();
     const closedSites = new Set();
     const keptTabs = [];
+    const keptSites = new Set();
     let failed = false;
     for (const window of this.#windows()) {
       // Copies of tabs closed in an earlier window may already be closing
       // here; `#tabsToBurn` skips those.
       const { close, unload, kept } = this.#tabsToBurn(window, fireproofSites);
       keptTabs.push(...kept);
+      // Taken now: once unloaded, or closed by the user meanwhile, a tab
+      // may no longer say which site it showed.
+      for (const tab of kept) {
+        keptSites.add(this.#describeTab(tab).site);
+      }
       try {
         for (const tab of close) {
           closedSites.add(this.#describeTab(tab).site);
@@ -590,6 +596,7 @@ class nsZenFire {
       unloadedTabs: unloaded.size,
       closedSites,
       keptTabs,
+      keptSites,
       failed,
     };
   }
@@ -882,10 +889,7 @@ class nsZenFire {
 
       // Closed tabs and kept (unloaded) tabs may have written data after
       // the sites were listed, so their sites get the full clear too.
-      const tabSites = [
-        ...tabs.closedSites,
-        ...tabs.keptTabs.map(tab => this.#describeTab(tab).site),
-      ];
+      const tabSites = [...tabs.closedSites, ...tabs.keptSites];
       for (const site of tabSites) {
         if (site && !sites.has(site)) {
           sites.set(site, []);

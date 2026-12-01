@@ -87,6 +87,7 @@ function resetEnv() {
     historyReads: 0,
     failHistoryRead: 0,
     onCloseTabs: null,
+    onUnload: null,
     fireWidget: { disabled: false },
     events: [],
   };
@@ -293,6 +294,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
         }
       },
       async explicitUnloadTabs(list) {
+        env.onUnload?.(list);
         env.events.push(`unload ${list.length}`);
         window.unloaded.push(list);
         for (const tab of list) {
@@ -611,6 +613,22 @@ test("a kept pinned tab's site gets the full clear even without data when listed
 
   const quiet = env.clearedSites.filter(entry => entry.site === "quiet.com");
   assert.equal(quiet.length, 1);
+  assert.equal(quiet[0].flags & CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_COOKIES);
+});
+
+test("a kept tab's site is taken when the tab is chosen, not after it unloads", async () => {
+  resetEnv();
+  const pinned = makeTab("https://quiet.com/app", { pinned: true });
+  // The user closes the tab right after it unloads; it then has no browser.
+  env.onUnload = () => {
+    pinned.linkedBrowser = null;
+  };
+  env.windows = [browserWindow([pinned])];
+
+  await ZenFire.burn();
+
+  const quiet = env.clearedSites.filter(entry => entry.site === "quiet.com");
+  assert.equal(quiet.length, 1, "quiet.com still gets the full clear");
   assert.equal(quiet[0].flags & CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_COOKIES);
 });
 
