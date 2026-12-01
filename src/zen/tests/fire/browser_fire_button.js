@@ -383,6 +383,32 @@ add_task(async function test_placed_fire_button_says_it_is_burning() {
   }
 });
 
+add_task(async function test_fire_button_moved_mid_burn_gets_its_label_back() {
+  const button = () => document.getElementById("zen-fire-button");
+  const burning = ZenFire.burn();
+  // Placed while the burn runs, then moved back to the Customize palette.
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  is(
+    document.l10n.getAttributes(button()).id,
+    "zen-fire-button-burning",
+    "A button placed mid-burn says it is burning"
+  );
+  CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  await burning;
+
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  try {
+    ok(!button().hasAttribute("disabled"), "The button is enabled");
+    is(
+      document.l10n.getAttributes(button()).id,
+      "zen-fire-button",
+      "The button no longer says it is burning"
+    );
+  } finally {
+    CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  }
+});
+
 // Keep this task last: on a build where the burn hangs, the burning state
 // never clears and every later burn would be refused.
 add_task(async function test_closing_a_window_mid_burn_doesnt_hang_the_burn() {
@@ -431,3 +457,61 @@ add_task(async function test_closing_a_window_mid_burn_doesnt_hang_the_burn() {
     }
   }
 });
+
+// Also on a hanging build, keep this last.
+add_task(
+  async function test_closing_a_window_mid_unload_doesnt_hang_the_burn() {
+    const originalTabs = new Set(gBrowser.tabs);
+    const win = await BrowserTestUtils.openNewBrowserWindow();
+    try {
+      await TestUtils.waitForCondition(
+        () => win.gZenStartup?.isReady,
+        "The second window finished starting up"
+      );
+      const pinned = await BrowserTestUtils.openNewForegroundTab(
+        win.gBrowser,
+        BURNED_PAGE + "?pinned-slow"
+      );
+      win.gBrowser.pinTab(pinned);
+      // Pinned tabs and Essentials are synced into every window. Here, this
+      // window's copy pretends to unload and stays loaded...
+      gBrowser.explicitUnloadTabs = async () => {};
+      // ...and the second window's unload waits for the page's permission to
+      // unload, which never comes once its window has closed.
+      let askedToUnload;
+      const unloadRequested = new Promise(resolve => (askedToUnload = resolve));
+      win.gBrowser.explicitUnloadTabs = () => {
+        askedToUnload();
+        return new Promise(() => {});
+      };
+
+      const burn = ZenFire.burn();
+      await unloadRequested;
+      await BrowserTestUtils.closeWindow(win);
+
+      const settled = await Promise.race([
+        burn.then(() => true),
+        new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+      ]);
+      ok(settled, "The burn finishes although its window closed mid-unload");
+      ok(!ZenFire.isBurning, "No burn is running any more");
+      ok(
+        !CustomizableUI.getWidget("zen-fire-button").disabled,
+        "The Fire button is enabled again"
+      );
+    } finally {
+      delete gBrowser.explicitUnloadTabs;
+      if (!win.closed) {
+        await BrowserTestUtils.closeWindow(win);
+      }
+      for (const tab of [...gBrowser.tabs]) {
+        if (!originalTabs.has(tab)) {
+          if (tab.pinned) {
+            gBrowser.unpinTab(tab);
+          }
+          gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+        }
+      }
+    }
+  }
+);
