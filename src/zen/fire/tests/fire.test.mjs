@@ -365,6 +365,14 @@ test("a burn forgets recently closed tabs and windows that visited a burned site
       tabs: [{ entries: [{ url: "about:home" }] }],
       _closedTabs: [{ state: { entries: [{ url: "https://news.com/" }] } }],
     },
+    // A closed window keeps the tabs of its closed tab groups separately.
+    {
+      closedId: 12,
+      tabs: [{ entries: [{ url: "about:home" }] }],
+      closedGroups: [
+        { tabs: [{ state: { entries: [{ url: "https://news.com/" }] } }] },
+      ],
+    },
   ];
 
   await ZenFire.burn();
@@ -373,7 +381,7 @@ test("a burn forgets recently closed tabs and windows that visited a burned site
     [2, normal],
     [3, normal],
   ]);
-  assert.deepEqual(env.forgottenWindows, [11]);
+  assert.deepEqual(env.forgottenWindows, [11, 12]);
 });
 
 test("a burn closes tabs of burned sites, unloads pinned ones, and leaves private windows alone", async () => {

@@ -523,6 +523,9 @@ class nsZenFire {
       const tabs = [
         ...(closedWindow.tabs || []),
         ...(closedWindow._closedTabs || []).map(closedTab => closedTab.state),
+        ...(closedWindow.closedGroups || []).flatMap(group =>
+          (group.tabs || []).map(closedTab => closedTab.state)
+        ),
       ];
       if (tabs.some(tabIsBurned)) {
         SessionStore.forgetClosedWindowById(closedWindow.closedId);
