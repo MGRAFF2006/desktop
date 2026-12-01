@@ -17,6 +17,11 @@ async function withRoutingWorkspace(callback) {
   let targetWorkspace;
 
   // Exercise real empty-tab selection, which Zen testing mode disables.
+  // New tabs otherwise open the start page as a real tab, which would outlive
+  // the test workspace.
+  await SpecialPowers.pushPrefEnv({
+    set: [["zen.urlbar.replace-newtab", true]],
+  });
   gZenUIManager.testingEnabled = false;
   try {
     targetWorkspace = await gZenWorkspaces.createAndSaveWorkspace(
@@ -37,6 +42,7 @@ async function withRoutingWorkspace(callback) {
     } finally {
       gZenUIManager.testingEnabled = originalTestingEnabled;
       ContextualIdentityService.remove(identity.userContextId);
+      await SpecialPowers.popPrefEnv();
     }
   }
 }
