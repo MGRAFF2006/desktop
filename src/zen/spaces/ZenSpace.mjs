@@ -712,6 +712,8 @@ export class nsZenWorkspace extends MozXULElement {
   clearThemeStyles() {
     this.style.colorScheme = "";
     this.style.removeProperty("--toolbox-textcolor");
+    this.style.removeProperty("--toolbox-textcolor-secondary-opacity");
+    this.style.removeProperty("--zen-selected-tab-surface");
     this.style.removeProperty("--zen-primary-color");
   }
 

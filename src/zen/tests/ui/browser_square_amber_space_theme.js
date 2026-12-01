@@ -234,6 +234,34 @@ add_task(async function test_square_amber_beats_space_theme() {
         4.5,
         `${id}: sidebar text on rgb(${bg}) reaches 4.5:1 (${textRatio.toFixed(2)})`
       );
+
+      // Secondary text (space name, New Tab, sublabels) follows the preset's
+      // text colour, on the sidebar and on the selected tab.
+      const name = wsEl.querySelector(".zen-current-workspace-indicator-name");
+      const secondary = rgba(getComputedStyle(name).color);
+      const selectedBackground =
+        gBrowser.selectedTab.querySelector(".tab-background");
+      const selectedBg = await paintedBackground(selectedBackground);
+      Assert.greater(
+        luminance(selectedBg),
+        luminance([30, 33, 36]),
+        `${id}: the selected tab keeps the preset's light surface, not the space's shading (rgb(${selectedBg}))`
+      );
+      const label = rgba(
+        getComputedStyle(gBrowser.selectedTab.querySelector(".tab-label")).color
+      );
+      for (const [what, color, surface] of [
+        ["secondary text", secondary, bg],
+        ["selected tab label", label, selectedBg],
+        ["secondary text on the selected tab", secondary, selectedBg],
+      ]) {
+        const ratio = contrast(over(color.rgb, color.a, surface), surface);
+        Assert.greaterOrEqual(
+          ratio,
+          4.5,
+          `${id}: ${what} on rgb(${surface}) reaches 4.5:1 (${ratio.toFixed(2)})`
+        );
+      }
     }
     await SpecialPowers.popPrefEnv();
   }

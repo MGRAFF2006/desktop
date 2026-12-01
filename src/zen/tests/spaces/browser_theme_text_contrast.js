@@ -3,9 +3,8 @@
 
 "use strict";
 
-const { contrastRatio } = ChromeUtils.importESModule(
-  "resource:///modules/zen/ZenThemeContrast.mjs"
-);
+const { composite, contrastRatio, defaultSelectionOverlay } =
+  ChromeUtils.importESModule("resource:///modules/zen/ZenThemeContrast.mjs");
 
 // Very light, very dark and saturated mid-tone themes at full intensity,
 // where the painted colour is closest to the picked one.
@@ -69,16 +68,36 @@ add_task(async function test_SidebarTextReachesAAOnEveryScheme() {
         const backgrounds = picker.toolbarTextBackgrounds(
           workspace.theme.gradientColors
         );
+        const share = parseFloat(
+          rendered.paletteStyles["--toolbox-textcolor-secondary-opacity"]
+        );
+        Assert.lessOrEqual(share, 1, `${name}: secondary is not stronger`);
+        const secondaryAlpha = alpha * share;
+        // The selected tab: the default lightening, or black shading.
+        const shade = rendered.paletteStyles["--zen-selected-tab-surface"];
+        const [primary] = rgba(rendered.paletteStyles["--zen-primary-color"]);
+        const overlay = defaultSelectionOverlay(primary, rendered.isDarkMode);
+        const selected = background =>
+          shade === "initial"
+            ? composite(overlay.rgb, overlay.alpha, background)
+            : composite([0, 0, 0], rgba(shade)[1], background);
         for (const background of backgrounds) {
-          const paintedText = text.map(
-            (c, i) => c * alpha + background[i] * (1 - alpha)
-          );
-          const ratio = contrastRatio(paintedText, background);
-          Assert.greaterOrEqual(
-            ratio,
-            4.5,
-            `${name} (scheme ${scheme}): text ${text}/${alpha} on ${background}`
-          );
+          for (const [label, a, surface] of [
+            ["text", alpha, background],
+            ["secondary text", secondaryAlpha, background],
+            ["text on the selected tab", alpha, selected(background)],
+            [
+              "secondary text on the selected tab",
+              secondaryAlpha,
+              selected(background),
+            ],
+          ]) {
+            Assert.greaterOrEqual(
+              contrastRatio(composite(text, a, surface), surface),
+              4.5,
+              `${name} (scheme ${scheme}): ${label} ${text}/${a} on ${surface}`
+            );
+          }
         }
         picker.invalidateGradientCache(workspace.uuid);
       }
