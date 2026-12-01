@@ -1619,7 +1619,13 @@ class nsZenWindowSync {
           changeTab: false,
         });
       }
-      win.gBrowser.removeTab(targetTab, { animate: true });
+      // A tab closed without being recorded (e.g. snoozed) must not be
+      // recorded through its copies either, or another window's "Reopen
+      // Closed Tab" would bring it back.
+      win.gBrowser.removeTab(targetTab, {
+        animate: true,
+        skipSessionStore: !!aEvent.detail?.skipSessionStore,
+      });
     });
   }
 
