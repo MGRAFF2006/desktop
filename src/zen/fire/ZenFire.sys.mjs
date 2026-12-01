@@ -176,6 +176,26 @@ export function tabBurnAction({ site, pinned, empty }, fireproofSites) {
   return pinned ? "unload" : "close";
 }
 
+/**
+ * Firefox clears a site's cookies and HSTS by label suffix, ignoring the
+ * public suffix list. So clearing "localhost", "github.io" or
+ * "s3.amazonaws.com" by site would also clear a fireproof "app.localhost",
+ * "me.github.io" or "bucket.s3.amazonaws.com". Such sites are cleared by
+ * their exact hosts instead.
+ *
+ * @param {string} site
+ * @param {Set<string>} fireproofSites
+ * @returns {boolean} Whether a fireproof site is a subdomain of `site`
+ */
+export function hasFireproofSubdomain(site, fireproofSites) {
+  for (const fireproof of fireproofSites) {
+    if (fireproof.endsWith("." + site)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class nsZenFire {
   #burning = false;
 
@@ -444,10 +464,22 @@ class nsZenFire {
    * site embedded in another one) counts for both: the embedded site, and the
    * top-level site it is kept under.
    *
-   * @returns {Promise<Set<string>>}
+   * @returns {Promise<Map<string, nsIPrincipal[]>>} Each site, with the
+   *   principals whose host belongs to it
    */
   async #sitesWithStorage() {
-    const sites = new Set();
+    const sites = new Map();
+    const add = (site, principal = null) => {
+      if (!site) {
+        return;
+      }
+      if (!sites.has(site)) {
+        sites.set(site, []);
+      }
+      if (principal) {
+        sites.get(site).push(principal);
+      }
+    };
     const principals = await new lazy.PrincipalsCollector().getAllPrincipals();
     for (const principal of principals) {
       if (
@@ -456,19 +488,17 @@ class nsZenFire {
       ) {
         continue;
       }
-      sites.add(siteForHost(principal.host));
+      add(siteForHost(principal.host), principal);
       const { partitionKey } = principal.originAttributes;
       if (partitionKey) {
         try {
-          sites.add(ChromeUtils.getBaseDomainFromPartitionKey(partitionKey));
+          add(ChromeUtils.getBaseDomainFromPartitionKey(partitionKey));
         } catch {
           // Not a partition key this build understands; the embedded site's
           // own entry above still clears it.
         }
       }
     }
-    sites.delete(null);
-    sites.delete("");
     return sites;
   }
 
@@ -495,19 +525,78 @@ class nsZenFire {
   }
 
   /**
+   * @param {nsIPrincipal} principal
+   * @param {number} flags
+   * @returns {Promise<number>} The flags that failed to clear, or 0
+   */
+  #clearPrincipal(principal, flags) {
+    return new Promise(resolve => {
+      try {
+        Services.clearData.deleteDataFromPrincipal(
+          principal,
+          true /* user request */,
+          flags,
+          resolve
+        );
+      } catch (error) {
+        console.error(`ZenFire: could not clear ${principal.origin}`, error);
+        resolve(flags);
+      }
+    });
+  }
+
+  /**
+   * Clears a site that has a fireproof subdomain by its exact hosts: the
+   * principals found with data, plus the site's own http and https origins.
+   * HSTS is left alone, because its cleaner resets subdomains too.
+   *
+   * @param {string} site
+   * @param {nsIPrincipal[]} principals
+   * @param {number} flags
+   * @returns {Promise<number>} The flags that failed to clear, or 0
+   */
+  async #clearExactSite(site, principals, flags) {
+    const exactFlags = flags & ~Ci.nsIClearDataService.CLEAR_HSTS;
+    const all = [...principals];
+    for (const scheme of ["https://", "http://"]) {
+      try {
+        all.push(
+          Services.scriptSecurityManager.createContentPrincipalFromOrigin(
+            scheme + site
+          )
+        );
+      } catch {
+        // Not a valid origin; the principals with data still get cleared.
+      }
+    }
+    let failed = 0;
+    for (const principal of all) {
+      failed |= await this.#clearPrincipal(principal, exactFlags);
+    }
+    return failed;
+  }
+
+  /**
    * Clears sites in batches.
    *
-   * @param {Array<[string, number]>} jobs - Sites with the flags to clear
+   * @param {Array<{site: string, flags: number, principals: nsIPrincipal[]|null}>} jobs
+   *   Sites with the flags to clear. With `principals`, the site is cleared
+   *   by its exact hosts.
    * @param {string[]} failures - Sites that fail are added here
    */
   async #clearSites(jobs, failures) {
     for (let i = 0; i < jobs.length; i += CLEAR_BATCH_SIZE) {
       await Promise.all(
-        jobs.slice(i, i + CLEAR_BATCH_SIZE).map(async ([site, flags]) => {
-          if (await this.#clearSite(site, flags)) {
-            failures.push(site);
-          }
-        })
+        jobs
+          .slice(i, i + CLEAR_BATCH_SIZE)
+          .map(async ({ site, flags, principals }) => {
+            const failed = principals
+              ? await this.#clearExactSite(site, principals, flags)
+              : await this.#clearSite(site, flags);
+            if (failed) {
+              failures.push(site);
+            }
+          })
       );
     }
   }
@@ -604,7 +693,7 @@ class nsZenFire {
       // List the sites with data before closing anything, so a failure here
       // can't leave closed tabs behind an unfinished burn. The rest still runs
       // and the failure is reported.
-      let sites = new Set();
+      let sites = new Map();
       try {
         sites = await this.#sitesWithStorage();
       } catch (error) {
@@ -633,17 +722,26 @@ class nsZenFire {
       const isBurned = site => !!site && !fireproofSites.has(site);
 
       for (const site of tabs.closedSites) {
-        sites.add(site);
+        if (site && !sites.has(site)) {
+          sites.set(site, []);
+        }
       }
-      const clearedSites = [...sites].filter(isBurned).sort();
+      const clearedSites = [...sites.keys()].filter(isBurned).sort();
       const burnedPages = (pages || []).filter(page => isBurned(page.site));
       const historySites = [...new Set(burnedPages.map(page => page.site))]
         .filter(site => !sites.has(site))
         .sort();
+      const job = (site, flags) => ({
+        site,
+        flags,
+        principals: hasFireproofSubdomain(site, fireproofSites)
+          ? sites.get(site) || []
+          : null,
+      });
       await this.#clearSites(
         [
-          ...clearedSites.map(site => [site, siteDataFlags()]),
-          ...historySites.map(site => [site, historySiteFlags()]),
+          ...clearedSites.map(site => job(site, siteDataFlags())),
+          ...historySites.map(site => job(site, historySiteFlags())),
         ],
         failures
       );

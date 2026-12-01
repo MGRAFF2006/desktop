@@ -80,6 +80,7 @@ function resetEnv() {
     notifications: [],
     prompt: { answer: 1, calls: [] },
     principalsError: null,
+    clearedPrincipals: [],
     events: [],
   };
 }
@@ -169,6 +170,10 @@ globalThis.Services = {
   clearData: {
     deleteDataFromSite(site, pattern, isUserRequest, flags, callback) {
       env.clearedSites.push({ site, pattern, isUserRequest, flags });
+      callback(0);
+    },
+    deleteDataFromPrincipal(principal, isUserRequest, flags, callback) {
+      env.clearedPrincipals.push({ host: principal.host, flags });
       callback(0);
     },
     deleteData(flags, callback) {
@@ -395,6 +400,41 @@ test("sites known only from history get their per-site state cleared", async () 
     CLEAR.CLEAR_COOKIES
   );
   assert.deepEqual(result.historySites, ["c.com", "localhost"]);
+});
+
+test("burning a parent of a fireproof site spares the fireproof subdomain", async () => {
+  resetEnv();
+  // Firefox's cookie cleaner matches a site by label suffix, so clearing
+  // "localhost" by site would also clear the fireproof "app.localhost".
+  ZenFire.setFireproof("app.localhost", true);
+  env.principals = [
+    makePrincipal("http://localhost:3000"),
+    makePrincipal("http://app.localhost:3000"),
+    makePrincipal("https://a.com"),
+  ];
+  env.historyRows = [
+    ["http://localhost:3000/", "http://", "localhost:3000"],
+    // Known only from history, with a fireproof subdomain.
+    ["http://intranet/", "http://", "intranet"],
+  ];
+  ZenFire.setFireproof("wiki.intranet", true);
+
+  await ZenFire.burn();
+
+  const bySite = env.clearedSites.map(entry => entry.site).sort();
+  assert.deepEqual(bySite, ["a.com"], "only a.com is cleared by site");
+  const hosts = [...new Set(env.clearedPrincipals.map(entry => entry.host))];
+  assert.deepEqual(hosts.sort(), ["intranet", "localhost"]);
+  for (const entry of env.clearedPrincipals) {
+    // HSTS is reset for the host and its subdomains, so it is left alone.
+    assert.equal(entry.flags & CLEAR.CLEAR_HSTS, 0);
+  }
+  assert.ok(
+    env.clearedPrincipals.some(
+      entry => entry.host === "localhost" && entry.flags & CLEAR.CLEAR_COOKIES
+    ),
+    "localhost's own cookies are cleared by exact host"
+  );
 });
 
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {

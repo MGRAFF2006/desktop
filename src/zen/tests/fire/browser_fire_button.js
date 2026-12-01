@@ -173,6 +173,46 @@ add_task(async function test_burn_unloads_pinned_tabs_of_burned_sites() {
   BrowserTestUtils.removeTab(pinnedTab);
 });
 
+add_task(
+  async function test_burning_a_parent_site_keeps_a_fireproof_subdomain() {
+    // Firefox clears a site's cookies by label suffix, so burning "localhost"
+    // by site would also clear the fireproof "app.localhost".
+    const expiry = Date.now() + 3600 * 1000;
+    for (const host of ["localhost", "app.localhost"]) {
+      Services.cookies.add(
+        host,
+        "/",
+        "session",
+        "1",
+        false,
+        false,
+        false,
+        expiry,
+        {},
+        Ci.nsICookie.SAMESITE_LAX,
+        Ci.nsICookie.SCHEME_HTTP
+      );
+    }
+    ZenFire.setFireproof("app.localhost", true);
+
+    const result = await ZenFire.burn();
+
+    Assert.deepEqual(
+      cookieNames("app.localhost"),
+      ["session"],
+      "The fireproof subdomain keeps its cookie"
+    );
+    Assert.deepEqual(
+      cookieNames("localhost"),
+      [],
+      "The burned parent site loses its own cookie"
+    );
+    ok(result.clearedSites.includes("localhost"), "localhost was burned");
+    Services.perms.removeByType(FIREPROOF_PERMISSION);
+    Services.cookies.removeAll();
+  }
+);
+
 add_task(async function test_command_palette_marks_the_current_site() {
   const action = id => globalActions.find(a => a.l10nId === id);
   const mark = action("zen-action-mark-site-fireproof");
