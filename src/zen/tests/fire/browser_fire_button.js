@@ -9,6 +9,15 @@ const { ZenFire, FIREPROOF_PERMISSION } = ChromeUtils.importESModule(
 const { globalActions } = ChromeUtils.importESModule(
   "resource:///modules/ZenUBGlobalActions.sys.mjs"
 );
+const { PlacesUtils } = ChromeUtils.importESModule(
+  "resource://gre/modules/PlacesUtils.sys.mjs"
+);
+const { SessionStore } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs"
+);
+const { TabStateFlusher } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs"
+);
 
 const FIREPROOF_PAGE = "https://example.com/";
 const BURNED_PAGE = "https://example.org/";
@@ -33,11 +42,18 @@ function cookieNames(host, originAttributes = {}) {
 }
 
 add_setup(async function () {
-  registerCleanupFunction(() => {
+  registerCleanupFunction(async () => {
     Services.perms.removeByType(FIREPROOF_PERMISSION);
     Services.cookies.removeAll();
+    await PlacesUtils.history.clear();
   });
 });
+
+function closedTabUrls() {
+  return SessionStore.getClosedTabDataForWindow(window).flatMap(closed =>
+    closed.state.entries.map(entry => entry.url)
+  );
+}
 
 add_task(async function test_burn_keeps_fireproof_logins() {
   const fireproofTab = await BrowserTestUtils.openNewForegroundTab(
@@ -53,6 +69,20 @@ add_task(async function test_burn_keeps_fireproof_logins() {
   ZenFire.setFireproof(
     ZenFire.siteForURI(fireproofTab.linkedBrowser.currentURI),
     true
+  );
+  await PlacesUtils.history.insertMany([
+    { url: FIREPROOF_PAGE + "history", visits: [{}] },
+    { url: BURNED_PAGE + "history", visits: [{}] },
+  ]);
+  const closedTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    BURNED_PAGE + "closed"
+  );
+  await TabStateFlusher.flush(closedTab.linkedBrowser);
+  BrowserTestUtils.removeTab(closedTab);
+  await TestUtils.waitForCondition(
+    () => closedTabUrls().includes(BURNED_PAGE + "closed"),
+    "The closed tab is recorded"
   );
 
   const privateWindow = await BrowserTestUtils.openNewBrowserWindow({
@@ -84,6 +114,18 @@ add_task(async function test_burn_keeps_fireproof_logins() {
   ok(result.clearedSites.includes("example.org"), "example.org was cleared");
   ok(!result.clearedSites.includes("example.com"), "example.com was kept");
   ok(ZenFire.isFireproof("example.com"), "The fireproof mark survives");
+  ok(
+    await PlacesUtils.history.hasVisits(FIREPROOF_PAGE + "history"),
+    "The fireproof site keeps its history"
+  );
+  ok(
+    !(await PlacesUtils.history.hasVisits(BURNED_PAGE + "history")),
+    "The other site's history is burned"
+  );
+  ok(
+    !closedTabUrls().includes(BURNED_PAGE + "closed"),
+    "Recently closed tabs of the burned site are forgotten"
+  );
 
   await TestUtils.waitForCondition(
     () => !burnedTab.isConnected,
@@ -154,7 +196,11 @@ add_task(async function test_command_palette_marks_the_current_site() {
 
 add_task(async function test_fire_button_is_a_customizable_widget() {
   const widget = CustomizableUI.getWidget("zen-fire-button");
-  ok(widget, "The Fire button can be added from Customize");
+  is(
+    widget.provider,
+    CustomizableUI.PROVIDER_API,
+    "The Fire button is a registered widget"
+  );
   is(
     CustomizableUI.getPlacementOfWidget("zen-fire-button"),
     null,

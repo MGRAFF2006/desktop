@@ -317,8 +317,8 @@ export class nsZenSiteDataPanel {
     }
     const fireproof = lazy.ZenFire.isFireproof(site);
     const toggle = this.document.getElementById("zen-site-data-fireproof");
-    toggle.setAttribute("checked", fireproof);
-    toggle.setAttribute("aria-pressed", fireproof);
+    // Panel checkboxes show a checkmark whenever the attribute is present.
+    toggle.toggleAttribute("checked", fireproof);
     this.document.l10n.setAttributes(
       this.document.getElementById("zen-site-fireproof-description"),
       fireproof

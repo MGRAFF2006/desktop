@@ -212,9 +212,12 @@ zen-fire-confirm-message =
        *[other] Fireproof sites, with their logins and history: { $fireproofSites }
     }
     • Passwords, bookmarks, downloads, form history, site permissions and Firefox Sync
-    • Everything in private windows
+    • Tabs, cookies and site data in private windows
 
     This can’t be undone.
+# Ends the list of fireproof sites when not all of them are named.
+# $count (Number) - Fireproof sites not named
+zen-fire-confirm-more-sites = { $count } more
 # $siteCount (Number) - Sites whose data was cleared
 zen-fire-burned-toast =
     { $siteCount ->

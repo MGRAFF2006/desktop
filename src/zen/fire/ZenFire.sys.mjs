@@ -3,13 +3,21 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The Fire button: one deliberate action that burns browsing data, except for
-// sites the user marked "fireproof". Fireproof sites keep their cookies and
-// site data, so their logins survive.
+// sites the user marked "fireproof". Fireproof sites keep their cookies, site
+// data and history, so their logins survive.
 //
 // A fireproof mark is a "zen-fireproof" permission on https://<site>, where
 // <site> is the base domain ("example.co.uk" for "mail.example.co.uk"). Using
 // the permission manager keeps the mark local, per site, and out of the
 // clearing below, which never clears permissions.
+//
+// A burn, in order:
+// 1. closes or unloads the tabs of burned sites in normal windows,
+// 2. clears cookies and site storage of each burned site that has any,
+// 3. removes the history of burned sites in one Places call,
+// 4. forgets recently closed tabs and windows that visited a burned site,
+// 5. clears caches.
+// Private windows and private browsing data are never touched.
 
 // No static imports, so the node tests can load this module with stubs.
 const lazy = {};
@@ -26,12 +34,21 @@ export const FIREPROOF_PERMISSION = "zen-fireproof";
 export const FIREPROOF_CHANGED_TOPIC = "zen-fireproof-changed";
 export const BURNED_TOPIC = "zen-fire-burned";
 
+// Glance closes its tabs after an animation, and a page may refuse to unload,
+// so closing tabs waits at most this long before clearing data anyway.
+const TAB_CLOSE_TIMEOUT_MS = 2000;
+
+// The confirmation names at most this many fireproof sites.
+const MAX_LISTED_SITES = 5;
+
 /**
- * What a burn clears for every site that is not fireproof. Each of these
- * clears by site. Left out on purpose: permissions (they hold the fireproof
- * marks), passwords, bookmarks, downloads, form history, site settings, and
- * CLEAR_AUTH_TOKENS/CLEAR_AUTH_CACHE, which can only clear every site at once
- * and would sign fireproof sites out too.
+ * Cleared for each burned site that has cookies or site storage. Each of these
+ * clears by site and honours the non-private pattern below. Left out on
+ * purpose: permissions (they hold the fireproof marks), passwords, bookmarks,
+ * downloads, form history, site settings, and CLEAR_AUTH_TOKENS and
+ * CLEAR_AUTH_CACHE, which can only clear every site at once and would sign
+ * fireproof sites out too. History is handled separately, because its
+ * per-site cleaner also touches private windows.
  *
  * @returns {number}
  */
@@ -39,10 +56,10 @@ function siteDataFlags() {
   const flags = Ci.nsIClearDataService;
   return (
     flags.CLEAR_COOKIES |
-    // IndexedDB, localStorage, Cache API, service workers, push subscriptions
+    // IndexedDB, localStorage, sessionStorage, Cache API, service workers,
+    // push subscriptions
     flags.CLEAR_DOM_STORAGES |
-    // History, recently closed tabs and windows, sessionStorage
-    flags.CLEAR_HISTORY |
+    flags.CLEAR_HSTS |
     flags.CLEAR_EME |
     flags.CLEAR_CREDENTIAL_MANAGER_STATE |
     flags.CLEAR_MESSAGING_LAYER_SECURITY_STATE |
@@ -53,18 +70,24 @@ function siteDataFlags() {
 }
 
 /**
- * Cleared once for everyone. Caches hold no logins, so fireproof sites only
- * have to download their files again. Media device ids can't be cleared per
- * site.
+ * Cleared once for every site. Caches hold no logins, so fireproof sites only
+ * download their files again. Media device ids can't be cleared per site.
+ * HSTS is not here: dropping it for every site would weaken fireproof ones.
  *
  * @returns {number}
  */
-function globalDataFlags() {
+function cacheFlags() {
   const flags = Ci.nsIClearDataService;
-  return flags.CLEAR_ALL_CACHES | flags.CLEAR_MEDIA_DEVICES;
+  return (
+    flags.CLEAR_NETWORK_CACHE |
+    flags.CLEAR_IMAGE_CACHE |
+    flags.CLEAR_JS_CACHE |
+    flags.CLEAR_CSS_CACHE |
+    flags.CLEAR_PREFLIGHT_CACHE |
+    flags.CLEAR_MEDIA_DEVICES
+  );
 }
 
-// The burn never touches private browsing data.
 const NOT_PRIVATE = { privateBrowsingId: 0 };
 
 /**
@@ -91,6 +114,18 @@ function siteForURI(uri) {
     return null;
   }
   return siteForHost(uri.host);
+}
+
+/**
+ * @param {string} spec
+ * @returns {string|null} The site of a URL, or null for anything else
+ */
+function siteForSpec(spec) {
+  try {
+    return siteForURI(Services.io.newURI(spec));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -196,9 +231,11 @@ class nsZenFire {
       FIREPROOF_PERMISSION,
     ])) {
       if (permission.capability === Services.perms.ALLOW_ACTION) {
-        sites.add(permission.principal.host);
+        // The host of https://[::1] is "::1"; normalise it like page sites.
+        sites.add(siteForHost(permission.principal.host));
       }
     }
+    sites.delete(null);
     return sites;
   }
 
@@ -276,52 +313,114 @@ class nsZenFire {
   }
 
   /**
+   * Window sync keeps a copy of a tab in every window under the same id, so
+   * tabs are counted by id.
+   *
+   * @param {MozTabbrowserTab} tab
+   * @returns {string|MozTabbrowserTab}
+   */
+  #tabKey(tab) {
+    return tab.id || tab;
+  }
+
+  /**
    * Counts for the confirmation.
    *
    * @returns {{closeCount: number, unloadCount: number}}
    */
   previewTabs() {
     const fireproofSites = this.fireproofSites();
-    let closeCount = 0;
-    let unloadCount = 0;
+    const close = new Set();
+    const unload = new Set();
     for (const window of this.#windows()) {
-      const { close, unload } = this.#tabsToBurn(window, fireproofSites);
-      closeCount += close.length;
-      unloadCount += unload.length;
+      const tabs = this.#tabsToBurn(window, fireproofSites);
+      tabs.close.forEach(tab => close.add(this.#tabKey(tab)));
+      tabs.unload.forEach(tab => unload.add(this.#tabKey(tab)));
     }
-    return { closeCount, unloadCount };
+    return { closeCount: close.size, unloadCount: unload.size };
   }
 
   /**
-   * @returns {Promise<string[]>} Sites of every http(s) page in history
+   * Closes tabs and waits until each has started closing, or until the
+   * timeout.
+   *
+   * @param {Window} window
+   * @param {MozTabbrowserTab[]} tabs
+   * @returns {Promise<MozTabbrowserTab[]>} The tabs that closed
    */
-  async #historySites() {
-    const db = await lazy.PlacesUtils.promiseDBConnection();
-    const rows = await db.execute(
-      "SELECT prefix, host FROM moz_origins WHERE prefix LIKE 'http%'"
+  #closeTabs(window, tabs) {
+    const closing = tabs.map(
+      tab =>
+        new Promise(resolve => {
+          tab.addEventListener("TabClose", () => resolve(tab), { once: true });
+          window.setTimeout(() => resolve(null), TAB_CLOSE_TIMEOUT_MS);
+        })
     );
-    return rows.map(row => {
-      try {
-        // The host may carry a port, so let a URI take it apart.
-        return siteForURI(
-          Services.io.newURI(
-            row.getResultByName("prefix") + row.getResultByName("host")
-          )
-        );
-      } catch {
-        return null;
-      }
+    window.gBrowser.removeTabs(tabs, {
+      animate: false,
+      // The user confirmed closing these tabs. Not recording them keeps them
+      // out of "Reopen closed tab".
+      skipPermitUnload: true,
+      skipSessionStore: true,
+      // Keep folders and groups; only their burned tabs go.
+      skipGroupCheck: true,
+      closeWindowWithLastTab: false,
     });
+    return Promise.all(closing).then(closed => closed.filter(Boolean));
   }
 
   /**
-   * Every site with cookies, site storage, service workers or history.
-   * Partitioned data (a site embedded in another one) counts for both: the
-   * embedded site, and the top-level site it is kept under.
+   * @param {Set<string>} fireproofSites
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, failed: boolean}>}
+   */
+  async #burnTabs(fireproofSites) {
+    const closed = new Set();
+    const unloaded = new Set();
+    const closedSites = new Set();
+    let failed = false;
+    for (const window of this.#windows()) {
+      // Copies of tabs closed in an earlier window may already be closing
+      // here; `#tabsToBurn` skips those.
+      const { close, unload } = this.#tabsToBurn(window, fireproofSites);
+      try {
+        for (const tab of close) {
+          closedSites.add(this.#describeTab(tab).site);
+        }
+        if (close.length) {
+          for (const tab of await this.#closeTabs(window, close)) {
+            closed.add(this.#tabKey(tab));
+          }
+        }
+        if (unload.length) {
+          await window.gBrowser.explicitUnloadTabs(unload);
+          for (const tab of unload) {
+            // A page can refuse to unload from its beforeunload handler.
+            if (tab.hasAttribute("pending")) {
+              unloaded.add(this.#tabKey(tab));
+            }
+          }
+        }
+      } catch (error) {
+        console.error("ZenFire: could not close or unload tabs", error);
+        failed = true;
+      }
+    }
+    return {
+      closedTabs: closed.size,
+      unloadedTabs: unloaded.size,
+      closedSites,
+      failed,
+    };
+  }
+
+  /**
+   * Sites with cookies, site storage or service workers. Partitioned data (a
+   * site embedded in another one) counts for both: the embedded site, and the
+   * top-level site it is kept under.
    *
    * @returns {Promise<Set<string>>}
    */
-  async #sitesWithData() {
+  async #sitesWithStorage() {
     const sites = new Set();
     const principals = await new lazy.PrincipalsCollector().getAllPrincipals();
     for (const principal of principals) {
@@ -341,9 +440,6 @@ class nsZenFire {
           // own entry above still clears it.
         }
       }
-    }
-    for (const site of await this.#historySites()) {
-      sites.add(site);
     }
     sites.delete(null);
     sites.delete("");
@@ -372,19 +468,83 @@ class nsZenFire {
   }
 
   /**
+   * Removes the history of burned sites. Bookmarked pages keep their bookmark.
+   *
+   * @param {function(string): boolean} isBurned
+   * @returns {Promise<number>} How many pages were removed
+   */
+  async #removeHistory(isBurned) {
+    const db = await lazy.PlacesUtils.promiseDBConnection();
+    const rows = await db.execute(
+      `SELECT p.url, o.prefix, o.host
+       FROM moz_places p JOIN moz_origins o ON o.id = p.origin_id
+       WHERE o.prefix LIKE 'http%'`
+    );
+    const siteOfOrigin = new Map();
+    const urls = [];
+    for (const row of rows) {
+      // The host may carry a port, so let a URI take it apart.
+      const origin =
+        row.getResultByName("prefix") + row.getResultByName("host");
+      if (!siteOfOrigin.has(origin)) {
+        siteOfOrigin.set(origin, siteForSpec(origin));
+      }
+      if (isBurned(siteOfOrigin.get(origin))) {
+        urls.push(row.getResultByName("url"));
+      }
+    }
+    if (urls.length) {
+      await lazy.PlacesUtils.history.remove(urls);
+    }
+    return urls.length;
+  }
+
+  /**
+   * Forgets recently closed tabs and windows of normal windows that visited a
+   * burned site, frames included.
+   *
+   * @param {function(string): boolean} isBurned
+   */
+  #forgetClosedTabs(isBurned) {
+    const entryIsBurned = entry =>
+      isBurned(siteForSpec(entry.url)) || !!entry.children?.some(entryIsBurned);
+    const tabIsBurned = tabState => !!tabState?.entries?.some(entryIsBurned);
+
+    const { SessionStore } = lazy;
+    for (const window of this.#windows()) {
+      for (const closedTab of SessionStore.getClosedTabDataForWindow(window)) {
+        if (tabIsBurned(closedTab.state)) {
+          SessionStore.forgetClosedTabById(closedTab.closedId, window);
+        }
+      }
+    }
+    // Firefox keeps no closed private windows.
+    for (const closedWindow of SessionStore.getClosedWindowData()) {
+      const tabs = [
+        ...(closedWindow.tabs || []),
+        ...(closedWindow._closedTabs || []).map(closedTab => closedTab.state),
+      ];
+      if (tabs.some(tabIsBurned)) {
+        SessionStore.forgetClosedWindowById(closedWindow.closedId);
+      }
+    }
+  }
+
+  /**
    * @returns {Promise<number>} The flags that failed to clear, or 0
    */
-  #clearGlobalData() {
+  #clearCaches() {
     return new Promise(resolve => {
-      Services.clearData.deleteData(globalDataFlags(), resolve);
+      Services.clearData.deleteData(cacheFlags(), resolve);
     });
   }
 
   /**
    * Burns browsing data without asking. Use `confirmAndBurn` from the UI.
    *
-   * @returns {Promise<{closedTabs: number, unloadedTabs: number, clearedSites: string[], failedSites: string[]}|null>}
-   *   What was burned, or null if a burn was already running
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, clearedSites: string[], historyPages: number, failures: string[]}|null>}
+   *   What was burned, or null if a burn was already running. `failures`
+   *   names the sites or parts that could not be cleared.
    */
   async burn() {
     if (this.#burning) {
@@ -393,70 +553,85 @@ class nsZenFire {
     this.#burning = true;
     try {
       const fireproofSites = this.fireproofSites();
+      const failures = [];
 
-      // Close and unload tabs first, so no live page writes its data back
-      // after it is cleared.
-      let closedTabs = 0;
-      let unloadedTabs = 0;
-      const closedSites = new Set();
-      for (const window of this.#windows()) {
-        // Window sync may already be closing copies of tabs closed in an
-        // earlier window, which `#tabsToBurn` skips.
-        const { close, unload } = this.#tabsToBurn(window, fireproofSites);
-        if (close.length) {
-          for (const tab of close) {
-            closedSites.add(this.#describeTab(tab).site);
-          }
-          window.gBrowser.removeTabs(close, {
-            animate: false,
-            // The user confirmed closing these tabs. Not recording them keeps
-            // them out of "Reopen closed tab".
-            skipPermitUnload: true,
-            skipSessionStore: true,
-            // Keep folders and groups; only their burned tabs go.
-            skipGroupCheck: true,
-            closeWindowWithLastTab: false,
-          });
-          closedTabs += close.length;
-        }
-        if (unload.length) {
-          await window.gBrowser.explicitUnloadTabs(unload);
-          unloadedTabs += unload.length;
-        }
+      // Tabs go first, so no live page writes its data back after it is
+      // cleared.
+      const tabs = await this.#burnTabs(fireproofSites);
+      if (tabs.failed) {
+        failures.push("tabs");
       }
 
-      const sites = await this.#sitesWithData();
-      for (const site of closedSites) {
+      // A site marked while the tabs closed stays protected.
+      for (const site of this.fireproofSites()) {
+        fireproofSites.add(site);
+      }
+      const isBurned = site => !!site && !fireproofSites.has(site);
+
+      const sites = await this.#sitesWithStorage();
+      for (const site of tabs.closedSites) {
         sites.add(site);
       }
-      const clearedSites = [...sites]
-        .filter(site => site && !fireproofSites.has(site))
-        .sort();
-
-      const failedSites = [];
+      const clearedSites = [...sites].filter(isBurned).sort();
       await Promise.all(
         clearedSites.map(async site => {
-          const failedFlags = await this.#clearSite(site);
-          if (failedFlags) {
-            failedSites.push(site);
+          if (await this.#clearSite(site)) {
+            failures.push(site);
           }
         })
       );
-      const globalFailedFlags = await this.#clearGlobalData();
-      if (failedSites.length || globalFailedFlags) {
-        console.error(
-          "ZenFire: some data could not be cleared",
-          failedSites,
-          globalFailedFlags
-        );
+
+      let historyPages = 0;
+      try {
+        historyPages = await this.#removeHistory(isBurned);
+      } catch (error) {
+        console.error("ZenFire: could not remove history", error);
+        failures.push("history");
+      }
+      try {
+        this.#forgetClosedTabs(isBurned);
+      } catch (error) {
+        console.error("ZenFire: could not forget closed tabs", error);
+        failures.push("closed tabs");
+      }
+      if (await this.#clearCaches()) {
+        failures.push("caches");
+      }
+      if (failures.length) {
+        console.error("ZenFire: some data could not be burned", failures);
       }
 
-      const result = { closedTabs, unloadedTabs, clearedSites, failedSites };
       Services.obs.notifyObservers(null, BURNED_TOPIC);
-      return result;
+      return {
+        closedTabs: tabs.closedTabs,
+        unloadedTabs: tabs.unloadedTabs,
+        clearedSites,
+        historyPages,
+        failures,
+      };
     } finally {
       this.#burning = false;
     }
+  }
+
+  /**
+   * @param {Window} window
+   * @param {string[]} sites
+   * @returns {Promise<string>} The sites as a list, naming at most
+   *   MAX_LISTED_SITES of them
+   */
+  async #formatSiteList(window, sites) {
+    const items = sites.slice(0, MAX_LISTED_SITES);
+    if (sites.length > items.length) {
+      items.push(
+        await window.document.l10n.formatValue("zen-fire-confirm-more-sites", {
+          count: sites.length - items.length,
+        })
+      );
+    }
+    return new Intl.ListFormat(Services.locale.appLocalesAsBCP47, {
+      type: "conjunction",
+    }).format(items);
   }
 
   /**
@@ -472,10 +647,6 @@ class nsZenFire {
     }
     const fireproofSites = [...this.fireproofSites()].sort();
     const { closeCount, unloadCount } = this.previewTabs();
-    const siteList = new Intl.ListFormat(Services.locale.appLocalesAsBCP47, {
-      type: "conjunction",
-    }).format(fireproofSites);
-
     const [title, message, accept] = await window.document.l10n.formatValues([
       "zen-fire-confirm-title",
       {
@@ -484,7 +655,7 @@ class nsZenFire {
           closeCount,
           unloadCount,
           fireproofCount: fireproofSites.length,
-          fireproofSites: siteList,
+          fireproofSites: await this.#formatSiteList(window, fireproofSites),
         },
       },
       "zen-fire-confirm-accept",
@@ -509,19 +680,21 @@ class nsZenFire {
       return false;
     }
 
-    const result = await this.burn();
-    if (!result) {
-      return false;
+    let result = null;
+    try {
+      result = await this.burn();
+    } catch (error) {
+      console.error("ZenFire: the burn failed", error);
     }
     if (!window.closed) {
       window.gZenUIManager?.showToast(
-        result.failedSites.length
-          ? "zen-fire-burned-partly-toast"
-          : "zen-fire-burned-toast",
-        { l10nArgs: { siteCount: result.clearedSites.length } }
+        result && !result.failures.length
+          ? "zen-fire-burned-toast"
+          : "zen-fire-burned-partly-toast",
+        { l10nArgs: { siteCount: result?.clearedSites.length ?? 0 } }
       );
     }
-    return true;
+    return !!result;
   }
 }
 
@@ -535,6 +708,6 @@ export const ZenFireWidget = {
   id: "zen-fire-button",
   l10nId: "zen-fire-button",
   onCommand(event) {
-    ZenFire.confirmAndBurn(event.target.ownerGlobal);
+    ZenFire.confirmAndBurn(event.target.ownerGlobal).catch(console.error);
   },
 };

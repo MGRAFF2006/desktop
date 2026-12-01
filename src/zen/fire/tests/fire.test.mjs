@@ -69,6 +69,10 @@ function resetEnv() {
     permissions: new Map(),
     principals: [],
     historyRows: [],
+    removedHistory: [],
+    closedWindows: [],
+    forgottenTabs: [],
+    forgottenWindows: [],
     windows: [],
     tabStates: new Map(),
     clearedSites: [],
@@ -87,10 +91,13 @@ globalThis.ChromeUtils = {
       PlacesUtils: {
         promiseDBConnection: async () => ({
           execute: async () =>
-            env.historyRows.map(([prefix, host]) => ({
-              getResultByName: name => ({ prefix, host })[name],
+            env.historyRows.map(([url, prefix, host]) => ({
+              getResultByName: name => ({ url, prefix, host })[name],
             })),
         }),
+        history: {
+          remove: async urls => env.removedHistory.push(...urls),
+        },
       },
       PrincipalsCollector: class {
         async getAllPrincipals() {
@@ -98,7 +105,14 @@ globalThis.ChromeUtils = {
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
-      SessionStore: { getTabState: tab => env.tabStates.get(tab) },
+      SessionStore: {
+        getTabState: tab => env.tabStates.get(tab),
+        getClosedTabDataForWindow: window => window.closedTabs,
+        forgetClosedTabById: (closedId, window) =>
+          env.forgottenTabs.push([closedId, window]),
+        getClosedWindowData: () => env.closedWindows,
+        forgetClosedWindowById: closedId => env.forgottenWindows.push(closedId),
+      },
     });
   },
   getBaseDomainFromPartitionKey: key => key.match(/^\(https?,([^,)]+)/)[1],
@@ -180,13 +194,20 @@ function makePrincipal(
   };
 }
 
-function makeTab(spec, { pinned = false, attributes = [] } = {}) {
+function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
   const attrs = new Set(attributes);
+  const listeners = [];
   return {
+    id,
     pinned,
     closing: false,
     linkedBrowser: { currentURI: uri(spec) },
     hasAttribute: name => attrs.has(name),
+    setAttribute: name => attrs.add(name),
+    addEventListener: (type, listener) => listeners.push(listener),
+    dispatchClose() {
+      listeners.splice(0).forEach(listener => listener());
+    },
   };
 }
 
@@ -197,20 +218,35 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
     removed: [],
     unloaded: [],
     toasts: [],
+    closedTabs: [],
+    setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay, 5)),
     gBrowser: {
       currentURI: tabs[0]?.linkedBrowser.currentURI,
       tabs,
       removeTabs(list, options) {
         window.removed.push({ list, options });
+        for (const tab of list) {
+          // Glance finishes closing its tabs later; this one never does.
+          if (!tab.hasAttribute("glance-id")) {
+            tab.dispatchClose();
+          }
+        }
       },
       async explicitUnloadTabs(list) {
         window.unloaded.push(list);
+        for (const tab of list) {
+          // A page refusing to unload stays loaded.
+          if (!tab.hasAttribute("refuses-unload")) {
+            tab.setAttribute("pending");
+          }
+        }
       },
     },
     document: {
       l10n: {
         formatValues: async ids =>
           ids.map(id => (typeof id === "string" ? id : JSON.stringify(id))),
+        formatValue: async (id, args) => `${args.count} more`,
       },
     },
     gZenUIManager: {
@@ -236,23 +272,18 @@ test("a burn clears every site with data except fireproof ones", async () => {
     makePrincipal("moz-extension://1234"),
   ];
   env.historyRows = [
-    ["https://www.", "c.com"],
-    ["http://", "localhost:8888"],
-    ["https://", "example.org"],
+    ["https://www.c.com/a", "https://www.", "c.com"],
+    ["https://www.c.com/b", "https://www.", "c.com"],
+    ["http://localhost:8888/", "http://", "localhost:8888"],
+    ["https://mail.example.org/inbox", "https://", "mail.example.org"],
   ];
 
   const result = await ZenFire.burn();
 
   const cleared = env.clearedSites.map(entry => entry.site).sort();
-  assert.deepEqual(cleared, [
-    "a.com",
-    "b.com",
-    "c.com",
-    "localhost",
-    "tracker.net",
-  ]);
+  assert.deepEqual(cleared, ["a.com", "b.com", "tracker.net"]);
   assert.deepEqual(result.clearedSites, cleared);
-  assert.deepEqual(result.failedSites, []);
+  assert.deepEqual(result.failures, []);
 
   for (const entry of env.clearedSites) {
     // Private browsing data is never cleared.
@@ -266,31 +297,83 @@ test("a burn clears every site with data except fireproof ones", async () => {
       CLEAR.CLEAR_CONTENT_PREFERENCES,
       CLEAR.CLEAR_CERT_EXCEPTIONS,
       CLEAR.CLEAR_CLIENT_AUTH_REMEMBER_SERVICE,
+      // Its per-site cleaner ignores the non-private pattern.
+      CLEAR.CLEAR_HISTORY,
     ]) {
       assert.equal(entry.flags & kept, 0, `flag ${kept} must not be cleared`);
     }
     for (const burned of [
       CLEAR.CLEAR_COOKIES,
       CLEAR.CLEAR_DOM_STORAGES,
-      CLEAR.CLEAR_HISTORY,
+      CLEAR.CLEAR_HSTS,
     ]) {
       assert.equal(entry.flags & burned, burned, `flag ${burned} is cleared`);
     }
   }
 
-  // Caches go once, for every site; they hold no logins.
+  // History of burned sites goes in one call; the fireproof site keeps its.
+  assert.deepEqual(env.removedHistory, [
+    "https://www.c.com/a",
+    "https://www.c.com/b",
+    "http://localhost:8888/",
+  ]);
+  assert.equal(result.historyPages, 3);
+
+  // Caches go once, for every site; they hold no logins. HSTS is per site.
   assert.equal(env.globalClears.length, 1);
+  const caches = CLEAR.CLEAR_ALL_CACHES & ~CLEAR.CLEAR_HSTS;
+  assert.equal(env.globalClears[0] & caches, caches);
   assert.equal(
-    env.globalClears[0] & CLEAR.CLEAR_ALL_CACHES,
-    CLEAR.CLEAR_ALL_CACHES
-  );
-  assert.equal(
-    env.globalClears[0] & ~(CLEAR.CLEAR_ALL_CACHES | CLEAR.CLEAR_MEDIA_DEVICES),
-    0
+    env.globalClears[0] & ~(caches | CLEAR.CLEAR_MEDIA_DEVICES),
+    0,
+    "nothing but caches is cleared for every site"
   );
 
   // The fireproof mark itself survives.
   assert.ok(ZenFire.isFireproof("example.org"));
+});
+
+test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {
+  resetEnv();
+  ZenFire.setFireproof("example.org", true);
+  const normal = browserWindow([]);
+  normal.closedTabs = [
+    { closedId: 1, state: { entries: [{ url: "https://example.org/" }] } },
+    // A burned site in a frame counts too.
+    {
+      closedId: 2,
+      state: {
+        entries: [
+          {
+            url: "https://example.org/",
+            children: [{ url: "https://tracker.net/frame" }],
+          },
+        ],
+      },
+    },
+    { closedId: 3, state: { entries: [{ url: "https://news.com/" }] } },
+  ];
+  const privateWindow = browserWindow([], { isPrivate: true });
+  privateWindow.closedTabs = [
+    { closedId: 4, state: { entries: [{ url: "https://news.com/" }] } },
+  ];
+  env.windows = [normal, privateWindow];
+  env.closedWindows = [
+    { closedId: 10, tabs: [{ entries: [{ url: "https://example.org/" }] }] },
+    {
+      closedId: 11,
+      tabs: [{ entries: [{ url: "about:home" }] }],
+      _closedTabs: [{ state: { entries: [{ url: "https://news.com/" }] } }],
+    },
+  ];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(env.forgottenTabs, [
+    [2, normal],
+    [3, normal],
+  ]);
+  assert.deepEqual(env.forgottenWindows, [11]);
 });
 
 test("a burn closes tabs of burned sites, unloads pinned ones, and leaves private windows alone", async () => {
@@ -359,6 +442,30 @@ test("a burn closes tabs of burned sites, unloads pinned ones, and leaves privat
 
   // Sites of closed tabs are cleared even when nothing else knew about them.
   assert.deepEqual(result.clearedSites, ["news.com", "pending.com"]);
+});
+
+test("tabs that don't close or unload don't stop the burn or count as burned", async () => {
+  resetEnv();
+  // Window sync keeps a copy of each tab in every window under one id.
+  const first = browserWindow([
+    makeTab("https://news.com/", { id: "a" }),
+    makeTab("https://glance.com/", { id: "g", attributes: ["glance-id"] }),
+    makeTab("https://chat.com/", {
+      id: "p",
+      pinned: true,
+      attributes: ["refuses-unload"],
+    }),
+  ]);
+  const second = browserWindow([makeTab("https://news.com/", { id: "a" })]);
+  env.windows = [first, second];
+
+  assert.deepEqual(ZenFire.previewTabs(), { closeCount: 2, unloadCount: 1 });
+
+  const result = await ZenFire.burn();
+
+  assert.equal(result.closedTabs, 1, "the tab still open isn't counted");
+  assert.equal(result.unloadedTabs, 0, "the refusing tab isn't counted");
+  assert.deepEqual(result.clearedSites, ["glance.com", "news.com"]);
 });
 
 test("nothing burns unless the user confirms; Cancel is the default", async () => {

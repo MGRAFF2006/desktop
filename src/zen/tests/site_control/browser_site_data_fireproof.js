@@ -18,14 +18,15 @@ add_task(async function test_site_panel_toggles_fireproof() {
       "Websites show the fireproof section"
     );
     const toggle = document.getElementById("zen-site-data-fireproof");
-    isnot(toggle.getAttribute("checked"), "true", "Not fireproof yet");
+    ok(!toggle.hasAttribute("checked"), "No checkmark before marking");
 
     EventUtils.synthesizeMouseAtCenter(toggle, {});
     ok(ZenFire.isFireproof("example.com"), "The click marks the site");
-    is(toggle.getAttribute("checked"), "true", "The toggle shows it");
+    ok(toggle.hasAttribute("checked"), "The toggle shows a checkmark");
 
     EventUtils.synthesizeMouseAtCenter(toggle, {});
     ok(!ZenFire.isFireproof("example.com"), "A second click removes it");
+    ok(!toggle.hasAttribute("checked"), "The checkmark goes away");
     await closeSiteDataPanel();
   });
 });
