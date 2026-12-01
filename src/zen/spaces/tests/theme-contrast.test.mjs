@@ -8,6 +8,7 @@ import {
   contrastRatio,
   defaultSelectionOverlay,
   kMinTextContrast,
+  kSelectionOverlay,
   prefersLightText,
   readableScheme,
   readableTextColor,
@@ -16,6 +17,11 @@ import {
   worstContrast,
 } from "../ZenThemeContrast.mjs";
 import { baseGradientColors, srgbGradientSamples } from "../ZenGradientMix.mjs";
+import { readFileSync } from "node:fs";
+import {
+  referenceSecondaryTextOpacity,
+  referenceSelectedTabSurface,
+} from "./theme-contrast-reference.mjs";
 
 // What ZenGradientGenerator asks for: text tinted 12% with the accent at 90%.
 const kStyle = { tint: 0.12, opacity: 0.9 };
@@ -308,4 +314,116 @@ test("custom-colour gradients are sampled as CSS mixes them", () => {
   ]);
   assert.equal(samples.length, 10);
   assert.deepEqual(samples[0], [255 / 11, 255 / 11, 255 / 11]);
+});
+
+// Theme backgrounds over both underlays and three intensities, plus two-colour
+// gradients with their painted samples: a spread of the cases the generator
+// feeds these functions.
+function* representativeThemes() {
+  const levels = [0, 64, 128, 192, 255];
+  const underlays = [
+    [255, 255, 255],
+    [19, 19, 19],
+  ];
+  for (const r of levels) {
+    for (const g of levels) {
+      for (const b of levels) {
+        for (const underlay of underlays) {
+          for (const alpha of [0.2, 0.5, 0.88]) {
+            yield [[r, g, b], [composite([r, g, b], alpha, underlay)]];
+          }
+        }
+      }
+    }
+  }
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 16807) % 2147483647;
+    return Math.floor((seed / 2147483647) * 256);
+  };
+  for (let i = 0; i < 150; i++) {
+    const colors = [
+      [random(), random(), random()],
+      [random(), random(), random()],
+    ];
+    for (const underlay of underlays) {
+      const paint = rgb => composite(rgb, 0.88, underlay).map(Math.round);
+      yield [
+        colors[0],
+        [
+          ...colors.map(paint),
+          ...baseGradientColors(colors).map(({ rgb }) => paint(rgb)),
+        ],
+      ];
+    }
+  }
+}
+
+test("the faster searches give exactly the reference results", () => {
+  let cases = 0;
+  for (const [accent, backgrounds] of representativeThemes()) {
+    const preferLight = prefersLightText(accent, [backgrounds[0]], kStyle);
+    const light = readableScheme(accent, backgrounds, {
+      ...kStyle,
+      preferLight,
+    });
+    const text = readableTextColor(accent, backgrounds, { ...kStyle, light });
+    const style = { light, primary: accent };
+    const selection = selectedTabSurface(
+      text.rgb,
+      text.opacity,
+      backgrounds,
+      style
+    );
+    assert.deepEqual(
+      selection,
+      referenceSelectedTabSurface(text.rgb, text.opacity, backgrounds, style),
+      `selected tab for ${accent} on ${backgrounds[0]}`
+    );
+    const all = [...backgrounds, ...selection.surfaces];
+    assert.equal(
+      secondaryTextOpacity(text.rgb, text.opacity, all),
+      referenceSecondaryTextOpacity(text.rgb, text.opacity, all),
+      `secondary text for ${accent} on ${backgrounds[0]}`
+    );
+    cases++;
+  }
+  assert.equal(cases, 1050);
+});
+
+test("the CSS selected-tab rule matches the overlay the model uses", () => {
+  const css = readFileSync(
+    new URL("../zen-workspaces.css", import.meta.url),
+    "utf8"
+  );
+  const rule = css.slice(css.indexOf("--tab-background-color-selected:"));
+  const [darkText, lightText] = [
+    ...rule.matchAll(/rgba\(255, 255, 255, ([\d.]+)\) (\d+)%/g),
+  ]
+    .slice(0, 2)
+    .map(([, alpha, share]) => ({
+      alpha: Number(alpha),
+      share: Number(share) / 100,
+    }));
+  // light-dark(): the first value is for the light scheme, i.e. dark text.
+  assert.deepEqual({ darkText, lightText }, kSelectionOverlay);
+});
+
+test("labels and secondary text reach AA on the default selected surface", () => {
+  for (const [name, background] of Object.entries(kBackgrounds)) {
+    const { text, selection, secondary } = palette(background, [background]);
+    if (selection.shade !== null || text.contrast < kMinTextContrast) {
+      continue;
+    }
+    for (const [label, opacity] of [
+      ["label", text.opacity],
+      ["secondary", secondary],
+    ]) {
+      assert.ok(
+        worstContrast(text.rgb, opacity, selection.surfaces) >=
+          kMinTextContrast,
+        `${name}: ${label} on the lightened selected tab`
+      );
+    }
+  }
 });

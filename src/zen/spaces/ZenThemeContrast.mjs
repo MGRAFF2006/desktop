@@ -183,18 +183,70 @@ export function secondaryTextOpacity(
   } = {}
 ) {
   const full = Math.round(opacity * 1000);
-  for (let permille = Math.round(full * scale); permille < full; permille++) {
-    if (worstContrast(text, permille / 1000, backgrounds) >= minContrast) {
-      return permille / 1000;
+  const dimmest = Math.round(full * scale);
+  const worst = worstContrastOn(backgrounds);
+  const passes = permille => worst(text, permille / 1000) >= minContrast;
+  if (!movesAwayFromAll(text, backgrounds)) {
+    // Contrast need not grow with opacity here, so take the first that passes.
+    for (let permille = dimmest; permille < full; permille++) {
+      if (passes(permille)) {
+        return permille / 1000;
+      }
+    }
+    return opacity;
+  }
+  // Contrast grows with opacity: search for the lowest opacity that passes.
+  if (dimmest >= full || !passes(full - 1)) {
+    return opacity;
+  }
+  if (passes(dimmest)) {
+    return dimmest / 1000;
+  }
+  let fails = dimmest;
+  let pass = full - 1;
+  while (pass - fails > 1) {
+    const middle = Math.floor((fails + pass) / 2);
+    if (passes(middle)) {
+      pass = middle;
+    } else {
+      fails = middle;
     }
   }
-  return opacity;
+  return pass / 1000;
+}
+
+// worstContrast for many text colours against the same backgrounds, with the
+// backgrounds' luminance worked out once.
+function worstContrastOn(backgrounds) {
+  const luminances = backgrounds.map(relativeLuminance);
+  return (text, opacity) => {
+    let worst = Infinity;
+    backgrounds.forEach((background, i) => {
+      const lum1 = relativeLuminance(composite(text, opacity, background));
+      const lum2 = luminances[i];
+      const ratio =
+        (Math.max(lum1, lum2) + 0.05) / (Math.min(lum1, lum2) + 0.05);
+      worst = Math.min(worst, ratio);
+    });
+    return worst;
+  };
+}
+
+// Whether `text` is lighter, or darker, than each background in every
+// channel. Then raising its opacity moves every channel, and so the
+// luminance, steadily away from the background, and contrast only grows.
+function movesAwayFromAll(text, backgrounds) {
+  return backgrounds.every(
+    background =>
+      text.every((channel, i) => channel >= background[i]) ||
+      text.every((channel, i) => channel <= background[i])
+  );
 }
 
 // The selected tab's default surface, as zen-workspaces.css draws it with
 // --tab-background-color-selected: translucent white mixed with the space's
 // primary colour. Keep these in sync with that rule.
-const kSelectionOverlay = {
+export const kSelectionOverlay = {
   lightText: { alpha: 0.18, share: 0.95 },
   darkText: { alpha: 0.8, share: 0.98 },
 };
@@ -253,27 +305,38 @@ export function selectedTabSurface(
   if (!light || worstContrast(text, opacity, lightened) >= minContrast) {
     return { shade: null, surfaces: lightened };
   }
+  // The least shade that lets the text reach minContrast; usually the first.
   let textShade = null;
-  let separationShade = null;
-  for (let percent = 1; percent <= 100; percent++) {
-    const shade = percent / 100;
+  for (let percent = 1; percent <= 100 && textShade === null; percent++) {
     const shaded = backgrounds.map(background =>
-      composite(kBlack, shade, background)
+      composite(kBlack, percent / 100, background)
     );
-    if (
-      textShade === null &&
-      worstContrast(text, opacity, shaded) >= minContrast
-    ) {
-      textShade = shade;
+    if (worstContrastOn(shaded)(text, opacity) >= minContrast) {
+      textShade = percent / 100;
     }
-    if (
-      separationShade === null &&
-      Math.min(
-        ...shaded.map((surface, i) => contrastRatio(surface, backgrounds[i]))
-      ) >= kMinSelectionContrast
-    ) {
-      separationShade = shade;
+  }
+  // Black shading only darkens, so the selection's contrast grows with it.
+  // Only shades up to the cap matter.
+  const separation = percent =>
+    Math.min(
+      ...backgrounds.map(background =>
+        contrastRatio(composite(kBlack, percent / 100, background), background)
+      )
+    );
+  const capPercent = Math.round(kMaxSelectionShade * 100);
+  let separationShade = null;
+  if (separation(capPercent) >= kMinSelectionContrast) {
+    let fails = 0;
+    let pass = capPercent;
+    while (pass - fails > 1) {
+      const middle = Math.floor((fails + pass) / 2);
+      if (separation(middle) >= kMinSelectionContrast) {
+        pass = middle;
+      } else {
+        fails = middle;
+      }
     }
+    separationShade = pass / 100;
   }
   const shade = Math.max(
     textShade ?? kMaxSelectionShade,
