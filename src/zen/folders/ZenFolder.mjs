@@ -319,6 +319,10 @@ export class nsZenFolder extends MozTabbrowserTabGroup {
         }
       }
     }
+    // A tab from another window is adopted by the native addTabs, which
+    // derives its pin state from the destination index and can undo the pin
+    // above. No caller passes one: adoptFolder adopts first and preserves
+    // pin state, and folder drops reject other windows' tabs.
     super.addTabs(tabs);
     if (
       this.collapsed &&
