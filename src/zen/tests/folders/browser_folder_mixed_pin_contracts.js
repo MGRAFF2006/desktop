@@ -16,9 +16,10 @@ add_task(async function test_mixed_tree_native_pin_and_position_contracts() {
     renameFolder: false,
   });
   const regularChild = add();
-  pinnedFolder.addTabs([regularChild]);
+  pinnedFolder.addTabs([regularChild], null, { preservePinState: true });
   const ordinaryChild = add();
   const ordinaryFolder = gZenFolders.createFolder([ordinaryChild], {
+    pinned: false,
     renameFolder: false,
   });
   const laterPin = add();

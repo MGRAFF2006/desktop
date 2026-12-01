@@ -39,6 +39,7 @@ add_task(
           });
           const folder = source.gZenFolders.createFolder([tab], {
             label: "Restore parent",
+            pinned: false,
             renameFolder: false,
           });
           Assert.ok(folder, "Parent folder creation succeeded");
@@ -49,6 +50,7 @@ add_task(
           );
           const nested = source.gZenFolders.createFolder([nestedTab], {
             label: "Restore child",
+            pinned: false,
             renameFolder: false,
             insertAfter: folder.groupContainer.lastElementChild,
           });
@@ -56,6 +58,7 @@ add_task(
           folderIds.push(nested.id);
           const control = source.gZenFolders.createFolder([], {
             label: "Empty control",
+            pinned: false,
             renameFolder: false,
           });
           Assert.ok(control, "Control folder creation succeeded");

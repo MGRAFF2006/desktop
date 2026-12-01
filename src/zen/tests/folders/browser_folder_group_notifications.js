@@ -9,8 +9,14 @@ add_task(
       BrowserTestUtils.addTab(gBrowser, "about:blank"),
       BrowserTestUtils.addTab(gBrowser, "about:blank"),
     ];
-    const parent = gZenFolders.createFolder(tabs, { renameFolder: false });
-    const destination = gZenFolders.createFolder([], { renameFolder: false });
+    const parent = gZenFolders.createFolder(tabs, {
+      pinned: false,
+      renameFolder: false,
+    });
+    const destination = gZenFolders.createFolder([], {
+      pinned: false,
+      renameFolder: false,
+    });
     const notifications = [];
     const onNotification = event => {
       notifications.push({
