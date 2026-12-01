@@ -868,8 +868,8 @@ class nsZenFire {
       try {
         pages = await this.#historyPages();
       } catch (error) {
+        // Reported only if the second read below fails too.
         console.error("ZenFire: could not read history", error);
-        failures.push("history");
       }
       step("history read");
 
@@ -903,6 +903,9 @@ class nsZenFire {
         pages = await this.#historyPages();
       } catch (error) {
         console.error("ZenFire: could not read history again", error);
+        if (!pages) {
+          failures.push("history");
+        }
       }
       const clearedSites = [...sites.keys()].filter(isBurned).sort();
       const burnedPages = (pages || []).filter(page => isBurned(page.site));

@@ -108,7 +108,10 @@ globalThis.ChromeUtils = {
               throw new Error("Please enter a LIKE clause with bindings");
             }
             env.historyReads++;
-            if (env.historyReads === env.failHistoryRead) {
+            if (
+              env.failHistoryRead === "always" ||
+              env.historyReads === env.failHistoryRead
+            ) {
               throw new Error("history read failed");
             }
             return env.historyRows.map(([url, prefix, host]) => ({
@@ -647,6 +650,30 @@ test("history recorded while tabs close is burned too", async () => {
     "https://late.com/x",
   ]);
   assert.ok(result.historySites.includes("late.com"));
+});
+
+test("a failed first history read isn't reported when the second one works", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  env.failHistoryRead = 1;
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory, ["https://a.com/"]);
+  assert.deepEqual(result.failures, []);
+});
+
+test("history is reported as failed only when both reads fail", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  env.failHistoryRead = "always";
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory, []);
+  assert.deepEqual(result.failures, ["history"]);
 });
 
 test("if history can't be read again after the tabs close, the first read is used", async () => {
