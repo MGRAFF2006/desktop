@@ -295,12 +295,15 @@ test("a burn clears every site with data except fireproof ones", async () => {
 
   const result = await ZenFire.burn();
 
-  const cleared = env.clearedSites.map(entry => entry.site).sort();
+  const fullClears = env.clearedSites.filter(
+    entry => entry.flags & CLEAR.CLEAR_COOKIES
+  );
+  const cleared = fullClears.map(entry => entry.site).sort();
   assert.deepEqual(cleared, ["a.com", "b.com", "tracker.net"]);
   assert.deepEqual(result.clearedSites, cleared);
   assert.deepEqual(result.failures, []);
 
-  for (const entry of env.clearedSites) {
+  for (const entry of fullClears) {
     // Private browsing data is never cleared.
     assert.deepEqual(entry.pattern, { privateBrowsingId: 0 });
     assert.equal(entry.isUserRequest, true);
@@ -346,6 +349,52 @@ test("a burn clears every site with data except fireproof ones", async () => {
 
   // The fireproof mark itself survives.
   assert.ok(ZenFire.isFireproof("example.org"));
+});
+
+test("sites known only from history get their per-site state cleared", async () => {
+  resetEnv();
+  ZenFire.setFireproof("example.org", true);
+  env.principals = [makePrincipal("https://a.com")];
+  env.historyRows = [
+    ["https://www.c.com/a", "https://www.", "c.com"],
+    ["https://www.c.com/b", "https://www.", "c.com"],
+    ["http://localhost:8888/", "http://", "localhost:8888"],
+    // Has data too, so it gets the full clear, once.
+    ["https://a.com/", "https://", "a.com"],
+    ["https://mail.example.org/inbox", "https://", "mail.example.org"],
+  ];
+
+  const result = await ZenFire.burn();
+
+  const bySite = Object.groupBy(env.clearedSites, entry => entry.site);
+  assert.deepEqual(Object.keys(bySite).sort(), ["a.com", "c.com", "localhost"]);
+  for (const site of ["c.com", "localhost"]) {
+    assert.equal(bySite[site].length, 1, `${site} is cleared once`);
+    const { flags, pattern } = bySite[site][0];
+    assert.deepEqual(pattern, { privateBrowsingId: 0 });
+    for (const burned of [
+      CLEAR.CLEAR_HSTS,
+      CLEAR.CLEAR_TLS_TOKEN_CACHE,
+      CLEAR.CLEAR_FINGERPRINTING_PROTECTION_STATE,
+      CLEAR.CLEAR_BOUNCE_TRACKING_PROTECTION_STATE,
+    ]) {
+      assert.equal(
+        flags & burned,
+        burned,
+        `${site}: flag ${burned} is cleared`
+      );
+    }
+    // Sites without data skip the cleaners that walk every cookie or origin.
+    for (const skipped of [CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_DOM_STORAGES]) {
+      assert.equal(flags & skipped, 0, `${site}: flag ${skipped} is skipped`);
+    }
+  }
+  assert.equal(bySite["a.com"].length, 1);
+  assert.equal(
+    bySite["a.com"][0].flags & CLEAR.CLEAR_COOKIES,
+    CLEAR.CLEAR_COOKIES
+  );
+  assert.deepEqual(result.historySites, ["c.com", "localhost"]);
 });
 
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {
@@ -561,7 +610,9 @@ test("a failure to list sites with data doesn't abort the burn", async () => {
   assert.ok(result.failures.includes("site data"));
   // Everything else still runs.
   assert.deepEqual(
-    env.clearedSites.map(entry => entry.site),
+    env.clearedSites
+      .filter(entry => entry.flags & CLEAR.CLEAR_COOKIES)
+      .map(entry => entry.site),
     ["news.com"],
     "the closed tab's site is still cleared"
   );

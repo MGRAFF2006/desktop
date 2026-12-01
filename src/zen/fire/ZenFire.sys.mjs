@@ -41,6 +41,10 @@ const TAB_CLOSE_TIMEOUT_MS = 2000;
 // The confirmation names at most this many fireproof sites.
 const MAX_LISTED_SITES = 5;
 
+// Sites are cleared this many at a time, so a burn of hundreds of sites
+// leaves the browser responsive between batches.
+const CLEAR_BATCH_SIZE = 20;
+
 /**
  * Cleared for each burned site that has cookies or site storage. Each of these
  * clears by site and honours the non-private pattern below. Left out on
@@ -64,6 +68,28 @@ function siteDataFlags() {
     flags.CLEAR_CREDENTIAL_MANAGER_STATE |
     flags.CLEAR_MESSAGING_LAYER_SECURITY_STATE |
     flags.CLEAR_TLS_TOKEN_CACHE |
+    flags.CLEAR_FINGERPRINTING_PROTECTION_STATE |
+    flags.CLEAR_BOUNCE_TRACKING_PROTECTION_STATE
+  );
+}
+
+/**
+ * Cleared for each burned site that is known only from history. A visit can
+ * leave this state behind without any cookie or storage, and HSTS in
+ * particular can reveal past visits. These cleaners are cheap per site; the
+ * cookie and storage cleaners walk every cookie or origin and would scale
+ * poorly over hundreds of history sites. EME is left out because its cleaner
+ * walks plugin storage on disk.
+ *
+ * @returns {number}
+ */
+function historySiteFlags() {
+  const flags = Ci.nsIClearDataService;
+  return (
+    flags.CLEAR_HSTS |
+    flags.CLEAR_TLS_TOKEN_CACHE |
+    flags.CLEAR_CREDENTIAL_MANAGER_STATE |
+    flags.CLEAR_MESSAGING_LAYER_SECURITY_STATE |
     flags.CLEAR_FINGERPRINTING_PROTECTION_STATE |
     flags.CLEAR_BOUNCE_TRACKING_PROTECTION_STATE
   );
@@ -448,32 +474,49 @@ class nsZenFire {
 
   /**
    * @param {string} site
+   * @param {number} flags
    * @returns {Promise<number>} The flags that failed to clear, or 0
    */
-  #clearSite(site) {
+  #clearSite(site, flags) {
     return new Promise(resolve => {
       try {
         Services.clearData.deleteDataFromSite(
           site,
           NOT_PRIVATE,
           true /* user request */,
-          siteDataFlags(),
+          flags,
           resolve
         );
       } catch (error) {
         console.error(`ZenFire: could not clear ${site}`, error);
-        resolve(siteDataFlags());
+        resolve(flags);
       }
     });
   }
 
   /**
-   * Removes the history of burned sites. Bookmarked pages keep their bookmark.
+   * Clears sites in batches.
    *
-   * @param {function(string): boolean} isBurned
-   * @returns {Promise<number>} How many pages were removed
+   * @param {Array<[string, number]>} jobs - Sites with the flags to clear
+   * @param {string[]} failures - Sites that fail are added here
    */
-  async #removeHistory(isBurned) {
+  async #clearSites(jobs, failures) {
+    for (let i = 0; i < jobs.length; i += CLEAR_BATCH_SIZE) {
+      await Promise.all(
+        jobs.slice(i, i + CLEAR_BATCH_SIZE).map(async ([site, flags]) => {
+          if (await this.#clearSite(site, flags)) {
+            failures.push(site);
+          }
+        })
+      );
+    }
+  }
+
+  /**
+   * @returns {Promise<Array<{url: string, site: string}>>} Every web page in
+   *   history, with its site
+   */
+  async #historyPages() {
     const db = await lazy.PlacesUtils.promiseDBConnection();
     // Sqlite.sys.mjs only runs a LIKE whose pattern is a bound parameter.
     const rows = await db.execute(
@@ -483,7 +526,7 @@ class nsZenFire {
       { web: "http%" }
     );
     const siteOfOrigin = new Map();
-    const urls = [];
+    const pages = [];
     for (const row of rows) {
       // The host may carry a port, so let a URI take it apart.
       const origin =
@@ -491,14 +534,12 @@ class nsZenFire {
       if (!siteOfOrigin.has(origin)) {
         siteOfOrigin.set(origin, siteForSpec(origin));
       }
-      if (isBurned(siteOfOrigin.get(origin))) {
-        urls.push(row.getResultByName("url"));
+      const site = siteOfOrigin.get(origin);
+      if (site) {
+        pages.push({ url: row.getResultByName("url"), site });
       }
     }
-    if (urls.length) {
-      await lazy.PlacesUtils.history.remove(urls);
-    }
-    return urls.length;
+    return pages;
   }
 
   /**
@@ -547,7 +588,7 @@ class nsZenFire {
   /**
    * Burns browsing data without asking. Use `confirmAndBurn` from the UI.
    *
-   * @returns {Promise<{closedTabs: number, unloadedTabs: number, clearedSites: string[], historyPages: number, failures: string[]}|null>}
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, clearedSites: string[], historySites: string[], historyPages: number, failures: string[]}|null>}
    *   What was burned, or null if a burn was already running. `failures`
    *   names the sites or parts that could not be cleared.
    */
@@ -570,6 +611,13 @@ class nsZenFire {
         console.error("ZenFire: could not list sites with data", error);
         failures.push("site data");
       }
+      let pages = null;
+      try {
+        pages = await this.#historyPages();
+      } catch (error) {
+        console.error("ZenFire: could not read history", error);
+        failures.push("history");
+      }
 
       // Tabs go before any clearing, so no live page writes its data back
       // after it is cleared.
@@ -588,20 +636,31 @@ class nsZenFire {
         sites.add(site);
       }
       const clearedSites = [...sites].filter(isBurned).sort();
-      await Promise.all(
-        clearedSites.map(async site => {
-          if (await this.#clearSite(site)) {
-            failures.push(site);
-          }
-        })
+      const burnedPages = (pages || []).filter(page => isBurned(page.site));
+      const historySites = [...new Set(burnedPages.map(page => page.site))]
+        .filter(site => !sites.has(site))
+        .sort();
+      await this.#clearSites(
+        [
+          ...clearedSites.map(site => [site, siteDataFlags()]),
+          ...historySites.map(site => [site, historySiteFlags()]),
+        ],
+        failures
       );
 
+      // One Places call; it works in chunks. Bookmarked pages keep their
+      // bookmark.
       let historyPages = 0;
-      try {
-        historyPages = await this.#removeHistory(isBurned);
-      } catch (error) {
-        console.error("ZenFire: could not remove history", error);
-        failures.push("history");
+      if (burnedPages.length) {
+        try {
+          await lazy.PlacesUtils.history.remove(
+            burnedPages.map(page => page.url)
+          );
+          historyPages = burnedPages.length;
+        } catch (error) {
+          console.error("ZenFire: could not remove history", error);
+          failures.push("history");
+        }
       }
       try {
         this.#forgetClosedTabs(isBurned);
@@ -621,6 +680,7 @@ class nsZenFire {
         closedTabs: tabs.closedTabs,
         unloadedTabs: tabs.unloadedTabs,
         clearedSites,
+        historySites,
         historyPages,
         failures,
       };
