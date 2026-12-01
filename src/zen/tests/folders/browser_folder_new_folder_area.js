@@ -133,3 +133,99 @@ add_task(async function test_command_follows_selected_tab_section() {
     await BrowserTestUtils.removeTab(tab);
   }
 });
+
+add_task(async function test_command_with_essential_selected() {
+  const original = gBrowser.selectedTab;
+  const tab = await addTabTo(gBrowser);
+  try {
+    gBrowser.pinTab(tab);
+    gZenPinnedTabManager.addToEssentials(tab);
+    ok(tab.hasAttribute("zen-essential"), "Precondition: an Essential");
+    gBrowser.selectedTab = tab;
+    const folder = await newFolderFromCommand();
+    try {
+      assertPinned(folder, "Essential selected");
+      ok(tab.hasAttribute("zen-essential"), "The Essential is untouched");
+    } finally {
+      await removeFolder(folder);
+    }
+  } finally {
+    gBrowser.selectedTab = original;
+    await BrowserTestUtils.removeTab(tab);
+  }
+});
+
+add_task(async function test_command_with_split_view_tab_selected() {
+  const original = gBrowser.selectedTab;
+  for (const pinSplit of [false, true]) {
+    const tabs = [await addTabTo(gBrowser), await addTabTo(gBrowser)];
+    try {
+      if (pinSplit) {
+        tabs.forEach(tab => gBrowser.pinTab(tab));
+      }
+      const activated = BrowserTestUtils.waitForEvent(
+        window,
+        "ZenViewSplitter:SplitViewActivated"
+      );
+      gZenViewSplitter.splitTabs(tabs, "grid");
+      await activated;
+      gBrowser.selectedTab = tabs[0];
+      ok(
+        tabs[0].group?.hasAttribute("split-view-group"),
+        "Precondition: the selected tab is in a split view"
+      );
+      const folder = await newFolderFromCommand();
+      try {
+        const name = `${pinSplit ? "Pinned" : "Ordinary"} split selected`;
+        if (pinSplit) {
+          assertPinned(folder, name);
+        } else {
+          assertOrdinary(folder, name);
+        }
+        ok(
+          tabs.every(tab => tab.pinned === pinSplit),
+          "The split's tabs keep their pin state"
+        );
+      } finally {
+        await removeFolder(folder);
+      }
+    } finally {
+      gBrowser.selectedTab = original;
+      for (const tab of tabs) {
+        await BrowserTestUtils.removeTab(tab);
+      }
+    }
+  }
+});
+
+add_task(async function test_new_folder_in_empty_workspace() {
+  const previous = gZenWorkspaces.getActiveWorkspace();
+  const space = await gZenWorkspaces.createAndSaveWorkspace("Empty folders");
+  try {
+    await gZenWorkspaces.changeWorkspace(space);
+    is(
+      gBrowser.selectedTab,
+      gZenWorkspaces._emptyTab,
+      "Precondition: only the empty tab is selected"
+    );
+    let folder = await newFolderFromCommand();
+    try {
+      assertOrdinary(folder, "Command in an empty workspace");
+    } finally {
+      await removeFolder(folder);
+    }
+    folder = await newFolderFromToolbarMenu(
+      gZenWorkspaces.activeWorkspaceElement.querySelector(
+        ".zen-workspace-empty-space"
+      )
+    );
+    try {
+      assertOrdinary(folder, "Tab-strip menu in an empty workspace");
+    } finally {
+      await removeFolder(folder);
+    }
+  } finally {
+    await gZenWorkspaces.changeWorkspace(previous);
+    await gZenWorkspaces.removeWorkspace(space.uuid);
+  }
+});
