@@ -187,7 +187,7 @@
 .identity-box-button {
   --tab-border-radius: 8px;
   --toolbarbutton-border-radius: var(--tab-border-radius);
-  --toolbarbutton-padding-inner: 6px;
+  --toolbarbutton-padding-inner: var(--zen-toolbar-button-inner-padding);
   --toolbarbutton-padding-outer: 1px;
   --toolbarbutton-icon-fill: color-mix(in srgb, currentColor 70%, transparent);
 
