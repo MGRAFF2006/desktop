@@ -13,14 +13,23 @@ add_task(async function test_mods_runtime_and_marketplace_are_not_shipped() {
     !("@mozilla.org/zen/mods-backend;1" in Cc),
     "The native mod stylesheet loader is not registered"
   );
+  // Importing a missing module into the current global takes the parent
+  // process down, so check that the file isn't packaged by opening it.
   Assert.throws(
     () =>
-      ChromeUtils.importESModule(
-        "chrome://browser/content/zen-components/ZenMods.mjs",
-        { global: "current" }
-      ),
-    /Error|NS_ERROR/,
+      NetUtil.newChannel({
+        uri: "chrome://browser/content/zen-components/ZenMods.mjs",
+        loadUsingSystemPrincipal: true,
+      }).open(),
+    /NS_ERROR_FILE_NOT_FOUND|NS_ERROR_FILE_TARGET_DOES_NOT_EXIST|NS_ERROR/,
     "The mod installer and updater are not packaged"
+  );
+  Assert.ok(
+    NetUtil.newChannel({
+      uri: "chrome://browser/content/zen-components/ZenCommonUtils.mjs",
+      loadUsingSystemPrincipal: true,
+    }).open(),
+    "A packaged Zen component opens the same way"
   );
 
   await BrowserTestUtils.withNewTab("about:preferences", async browser => {
