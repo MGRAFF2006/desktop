@@ -7,6 +7,13 @@ const { ZenTabSnoozeStore } = ChromeUtils.importESModule(
   "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs"
 );
 
+const { PromiseTestUtils } = ChromeUtils.importESModule(
+  "resource://testing-common/PromiseTestUtils.sys.mjs"
+);
+
+// Firefox 160's tab context menu asks for a string it doesn't ship.
+PromiseTestUtils.allowMatchingRejectionsGlobally(/menu-bookmark-tab/);
+
 const Library = customElements.get("zen-library");
 const PAGE = "https://example.com/browser/";
 
@@ -27,6 +34,21 @@ function openTabFor(url) {
   return gBrowser.tabs.find(
     tab => !tab.closing && tab.linkedBrowser.currentURI.spec === url
   );
+}
+
+// Opens the tab context menu for a tab like tabs/head.js does, without
+// depending on where the sidebar lays the tab out (on the Linux test
+// machines a right-click at the tab's center can land in the content).
+async function openTabMenu(tab) {
+  const win = tab.documentGlobal;
+  const tabMenu = win.document.getElementById("tabContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
+  const trigger = new win.Event("");
+  tab.dispatchEvent(trigger);
+  tabMenu.openPopup(tab, "end_after", 0, 0, true, false, trigger);
+  await shown;
+  Assert.equal(win.TabContextMenu.contextTab, tab, "the menu is for the tab");
+  return tabMenu;
 }
 
 async function storedOnDisk() {
@@ -84,10 +106,7 @@ add_task(async function test_snooze_closes_the_tab_and_wake_brings_it_back() {
 add_task(async function test_the_tab_menu_offers_presets_and_save_for_later() {
   await forgetAllSnoozedTabs();
   const tab = await openPage();
-  const tabMenu = document.getElementById("tabContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
-  EventUtils.synthesizeMouseAtCenter(tab, { type: "contextmenu" });
-  await shown;
+  const tabMenu = await openTabMenu(tab);
 
   const menu = document.getElementById("context_zenSnoozeTab");
   Assert.ok(
@@ -178,10 +197,7 @@ add_task(async function test_private_windows_cannot_snooze() {
   Assert.ok(!tab.closing, "the private tab stays open");
   Assert.deepEqual(await ZenTabSnoozeStore.getEntries(), [], "nothing stored");
 
-  const tabMenu = win.document.getElementById("tabContextMenu");
-  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
-  EventUtils.synthesizeMouseAtCenter(tab, { type: "contextmenu" }, win);
-  await shown;
+  const tabMenu = await openTabMenu(tab);
   Assert.ok(
     win.document
       .getElementById("context_zenSnoozeTab")
