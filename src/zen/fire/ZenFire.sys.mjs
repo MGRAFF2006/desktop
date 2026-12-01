@@ -261,6 +261,36 @@ class nsZenFire {
     return this.#burning;
   }
 
+  #watchingFireButtons = false;
+
+  /**
+   * CustomizableUI reuses an existing button node when the button is placed
+   * or moved, so its onCreated doesn't run again. Every time a Fire button
+   * is inserted somewhere, its label is set from the current burning state.
+   */
+  #watchFireButtons() {
+    if (this.#watchingFireButtons) {
+      return;
+    }
+    try {
+      lazy.CustomizableUI.addListener({
+        onWidgetAfterDOMChange: (node, nextNode, container, isRemoval) => {
+          if (isRemoval || node?.id !== FIRE_BUTTON_ID) {
+            return;
+          }
+          try {
+            labelFireButton(node, this.#burning);
+          } catch (error) {
+            console.error("ZenFire: could not relabel a Fire button", error);
+          }
+        },
+      });
+      this.#watchingFireButtons = true;
+    } catch (error) {
+      console.error("ZenFire: could not watch the Fire button", error);
+    }
+  }
+
   /**
    * Shows the burning state: the Fire button is disabled in every window,
    * and the command palette hides "Burn Browsing Data" (see isBurning).
@@ -269,8 +299,10 @@ class nsZenFire {
    */
   #setBurning(burning) {
     this.#burning = burning;
+    this.#watchFireButtons();
+    let widget = null;
     try {
-      const widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
+      widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
       if (widget) {
         widget.disabled = burning;
       }
@@ -279,10 +311,12 @@ class nsZenFire {
     }
     // CustomizableUI lists no instances while the button sits in the
     // Customize palette, and a button can move there or back mid-burn, so
-    // every window's button is relabelled wherever it is.
+    // every window's button is relabelled wherever it is: the window's own
+    // node for the widget, on a toolbar, in a panel or in the palette.
     for (const window of Services.wm.getEnumerator("navigator:browser")) {
       try {
         const node =
+          widget?.forWindow?.(window)?.node ||
           window.document.getElementById(FIRE_BUTTON_ID) ||
           window.gNavToolbox?.palette?.querySelector(`#${FIRE_BUTTON_ID}`);
         if (node) {

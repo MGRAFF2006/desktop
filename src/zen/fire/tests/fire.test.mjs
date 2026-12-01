@@ -61,6 +61,9 @@ function uri(spec) {
   };
 }
 
+// CustomizableUI listeners live as long as the module, across tests.
+const cuiListeners = new Set();
+
 // Every test resets this; the stubs below read from it.
 let env;
 
@@ -136,7 +139,10 @@ globalThis.ChromeUtils = {
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
-      CustomizableUI: { getWidget: () => env.fireWidget },
+      CustomizableUI: {
+        getWidget: () => env.fireWidget,
+        addListener: listener => cuiListeners.add(listener),
+      },
       // Timer.sys.mjs; runs the timers sooner.
       setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay, 5)),
       // Only the parts of TabStateCache.update the module uses.
@@ -244,7 +250,7 @@ const { ZenFire, ZenFireWidget, FIREPROOF_PERMISSION } =
 
 // A toolbar button node; Fluent sets its label and tooltip.
 function buttonNode() {
-  const node = { l10nId: "zen-fire-button" };
+  const node = { id: "zen-fire-button", l10nId: "zen-fire-button" };
   node.ownerDocument = {
     l10n: { setAttributes: (element, id) => (element.l10nId = id) },
   };
@@ -844,6 +850,55 @@ test("Fire buttons get their label back wherever they are", async () => {
     [inPalette.l10nId, onToolbar.l10nId],
     ["zen-fire-button", "zen-fire-button"]
   );
+});
+
+test("a Fire button inserted during or after a burn gets the matching label", async () => {
+  resetEnv();
+  const moved = buttonNode();
+  const insert = node => {
+    for (const listener of cuiListeners) {
+      listener.onWidgetAfterDOMChange?.(node, null, {}, false);
+    }
+  };
+  let duringBurn = null;
+  env.onCloseTabs = () => {
+    // Added to a toolbar mid-burn: CustomizableUI reuses an existing node,
+    // so no onCreated runs.
+    insert(moved);
+    duringBurn = moved.l10nId;
+  };
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  await ZenFire.burn();
+  assert.equal(duringBurn, "zen-fire-button-burning");
+
+  // Moved again after the burn, the node isn't left saying "Burning…".
+  moved.l10nId = "zen-fire-button-burning";
+  insert(moved);
+  assert.equal(moved.l10nId, "zen-fire-button");
+
+  // Other widgets are left alone.
+  const other = buttonNode();
+  other.id = "other-button";
+  other.l10nId = "other";
+  insert(other);
+  assert.equal(other.l10nId, "other");
+});
+
+test("a Fire button node outside any document is relabelled too", async () => {
+  resetEnv();
+  // Removed from a toolbar, the node may sit detached; the widget still
+  // knows it per window.
+  const detached = buttonNode();
+  env.fireWidget.forWindow = () => ({ node: detached });
+  let duringBurn = null;
+  env.onCloseTabs = () => (duringBurn = detached.l10nId);
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  await ZenFire.burn();
+
+  assert.equal(duringBurn, "zen-fire-button-burning");
+  assert.equal(detached.l10nId, "zen-fire-button");
 });
 
 test("the Fire button is disabled while a burn runs", async () => {
