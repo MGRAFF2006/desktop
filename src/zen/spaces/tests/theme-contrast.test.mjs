@@ -15,6 +15,7 @@ import {
   selectedTabSurface,
   worstContrast,
 } from "../ZenThemeContrast.mjs";
+import { baseGradientColors, srgbGradientSamples } from "../ZenGradientMix.mjs";
 
 // What ZenGradientGenerator asks for: text tinted 12% with the accent at 90%.
 const kStyle = { tint: 0.12, opacity: 0.9 };
@@ -73,12 +74,15 @@ test("sidebar text reaches AA on very light, very dark and saturated themes", ()
 });
 
 test("themes that already pass keep the tinted, translucent text", () => {
-  for (const name of ["veryLight", "veryDark"]) {
-    const background = kBackgrounds[name];
-    const text = chooseText([200, 60, 60], [background]);
-    assert.equal(text.opacity, kStyle.opacity, name);
-    assert.notDeepEqual(text.rgb, [0, 0, 0], name);
-    assert.notDeepEqual(text.rgb, [255, 255, 255], name);
+  // The text before AA was enforced: the accent blended 12% into black, or
+  // into white for light text, at 90% (titleColors and toolbarTextStyles).
+  const kExpected = {
+    veryLight: "rgba(24, 7, 7, 0.9)",
+    veryDark: "rgba(248, 232, 232, 0.9)",
+  };
+  for (const [name, expected] of Object.entries(kExpected)) {
+    const text = chooseText([200, 60, 60], [kBackgrounds[name]]);
+    assert.equal(`rgba(${text.rgb.join(", ")}, ${text.opacity})`, expected);
   }
 });
 
@@ -252,4 +256,56 @@ test("mid-tone selected tabs are shaded so the label reaches AA and stands out",
       `${name}: the selection stands out more than before`
     );
   }
+});
+
+// A two-colour theme whose Oklab mix dips below AA between its stops: blue to
+// dark red, painted at full intensity (alpha 0.88) over the light underlay.
+const kDipColors = [
+  [13, 29, 241],
+  [152, 9, 44],
+];
+
+function paintOverWhite(rgb) {
+  return rgb.map(channel => Math.round(channel * 0.88 + 255 * 0.12));
+}
+
+test("text is checked against the colours between gradient stops", () => {
+  const stops = kDipColors.map(paintOverWhite);
+  const between = baseGradientColors(kDipColors).map(({ rgb }) =>
+    paintOverWhite(rgb)
+  );
+  const stopsOnly = chooseText(kDipColors[0], stops);
+  assert.ok(stopsOnly.contrast >= kMinTextContrast, "the stops pass");
+  assert.ok(
+    worstContrast(stopsOnly.rgb, stopsOnly.opacity, between) < kMinTextContrast,
+    "but the painted gradient dips below AA between them"
+  );
+  const sampled = chooseText(kDipColors[0], [...stops, ...between]);
+  assert.ok(
+    worstContrast(sampled.rgb, sampled.opacity, [...stops, ...between]) >=
+      kMinTextContrast
+  );
+  const { text, selection, secondary } = palette(kDipColors[0], [
+    ...stops,
+    ...between,
+  ]);
+  assert.ok(
+    worstContrast(text.rgb, secondary, [...stops, ...between]) >=
+      kMinTextContrast,
+    "secondary text holds along the gradient too"
+  );
+  assert.ok(
+    worstContrast(text.rgb, text.opacity, selection.surfaces) >=
+      kMinTextContrast,
+    "and so does the label on the selected tab"
+  );
+});
+
+test("custom-colour gradients are sampled as CSS mixes them", () => {
+  const samples = srgbGradientSamples([
+    [0, 0, 0],
+    [255, 255, 255],
+  ]);
+  assert.equal(samples.length, 10);
+  assert.deepEqual(samples[0], [255 / 11, 255 / 11, 255 / 11]);
 });

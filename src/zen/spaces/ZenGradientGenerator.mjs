@@ -10,6 +10,18 @@ import {
   secondaryTextOpacity,
   selectedTabSurface,
 } from "resource:///modules/zen/ZenThemeContrast.mjs";
+import {
+  baseGradientColors,
+  kBaseGradientEnd,
+  kBaseGradientStart,
+  kGradientStops,
+  linearToSrgb,
+  mixBase as mixBaseColors,
+  rgbToOklab,
+  oklabToRgb,
+  srgbGradientSamples,
+  srgbToLinear,
+} from "resource:///modules/zen/ZenGradientMix.mjs";
 
 const kMinLayerAlpha = 0.2;
 const kMaxLayerAlpha = 0.88;
@@ -18,11 +30,6 @@ const kMinWindowAlpha = 0.35;
 const kMaxWindowAlpha = 1;
 const kTextOpacity = 0.9;
 const kTextTint = 0.12;
-const kGradientStops = 12;
-const kGradientChroma = 0;
-const kGradientHueEase = 0;
-const kBaseGradientStart = 0;
-const kBaseGradientEnd = 0.75;
 const kOverlayStart = 0;
 const kOverlayEnd = 1;
 const kOverlayMaxAlpha = 0.9;
@@ -33,64 +40,6 @@ const kCustomGradientAngle = -30;
 const kTextures = ["none", "grain", "sand", "denim", "tweed"];
 const kDefaultTexture = "grain";
 const kGrainDefault = 10 / 16;
-
-function toLinear(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.04045 ? a / 12.92 : ((a + 0.055) / 1.055) ** 2.4)
-  );
-}
-
-function toGamma(c) {
-  const a = Math.abs(c);
-  return (
-    Math.sign(c) * (a <= 0.0031308 ? a * 12.92 : 1.055 * a ** (1 / 2.4) - 0.055)
-  );
-}
-
-function srgbToLinear(channel) {
-  return toLinear(channel / 255);
-}
-
-function linearToSrgb(c) {
-  return Math.min(255, Math.max(0, toGamma(c) * 255));
-}
-
-function rgbToOklab(color) {
-  const r = color[0];
-  const g = color[1];
-  const b = color[2];
-  const lr = srgbToLinear(r);
-  const lg = srgbToLinear(g);
-  const lb = srgbToLinear(b);
-  const l = Math.cbrt(
-    0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
-  );
-  const m = Math.cbrt(
-    0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
-  );
-  const s = Math.cbrt(
-    0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
-  );
-  return [
-    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
-  ];
-}
-
-function oklabToRgb(color) {
-  const labL = color[0];
-  const labA = color[1];
-  const labB = color[2];
-  const l = (labL + 0.3963377774 * labA + 0.2158037573 * labB) ** 3;
-  const m = (labL - 0.1055613458 * labA - 0.0638541728 * labB) ** 3;
-  const s = (labL - 0.0894841775 * labA - 1.291485548 * labB) ** 3;
-  const lr = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
-  const lg = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
-  const lb = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
-  return [linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb)];
-}
 
 function parseSinePath(pathStr) {
   const points = [];
@@ -1541,47 +1490,7 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
   }
 
   mixBase(rgb1, rgb2, t, via = null) {
-    const lab1 = rgbToOklab(rgb1);
-    const lab2 = rgbToOklab(rgb2);
-    const plain = lab1.map((v, i) => v + (lab2[i] - v) * t);
-    const [c1, c2] = [
-      Math.hypot(lab1[1], lab1[2]),
-      Math.hypot(lab2[1], lab2[2]),
-    ];
-    const [h1, h2] = [
-      Math.atan2(lab1[2], lab1[1]),
-      Math.atan2(lab2[2], lab2[1]),
-    ];
-    const wrap = angle => {
-      while (angle > Math.PI) {
-        angle -= 2 * Math.PI;
-      }
-      while (angle < -Math.PI) {
-        angle += 2 * Math.PI;
-      }
-      return angle;
-    };
-    let dh = wrap(h2 - h1);
-    const labVia = via && rgbToOklab(via);
-    if (labVia && Math.hypot(labVia[1], labVia[2]) > 1e-4) {
-      const toVia = wrap(Math.atan2(labVia[2], labVia[1]) - h1);
-      const onShortArc =
-        dh >= 0 ? toVia >= 0 && toVia <= dh : toVia <= 0 && toVia >= dh;
-      if (!onShortArc) {
-        dh -= Math.sign(dh || 1) * 2 * Math.PI;
-      }
-    }
-    // Ease the hue so the gradient lingers near both end hues and crosses the
-    // ones in between more quickly, keeping them a tint rather than a band.
-    const smooth = t * t * (3 - 2 * t);
-    const eased = t + (smooth - t) * kGradientHueEase;
-    // A colour with no chroma has no hue of its own, so follow the other one.
-    const hue = c1 < 1e-4 ? h2 : c2 < 1e-4 ? h1 : h1 + dh * eased;
-    const chroma = c1 + (c2 - c1) * t;
-    const vivid = [plain[0], chroma * Math.cos(hue), chroma * Math.sin(hue)];
-    return oklabToRgb(
-      plain.map((v, i) => v + (vivid[i] - v) * kGradientChroma)
-    );
+    return mixBaseColors(rgb1, rgb2, t, via);
   }
 
   mixInOklab(rgb1, rgb2, t) {
@@ -1763,29 +1672,10 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
       (a, b) => (b.isPrimary ? 1 : 0) - (a.isPrimary ? 1 : 0)
     );
     const rgbs = ordered.map(color => this.#colorToRGB(color));
-    const baseStops = [];
-    for (let i = 0; i < kGradientStops; i++) {
-      const position = i / (kGradientStops - 1);
-      const color = this.#colorStop(
-        this.mixBase(
-          rgbs[0],
-          rgbs[1],
-          Math.min(
-            1,
-            Math.max(
-              0,
-              (position - kBaseGradientStart) /
-                (kBaseGradientEnd - kBaseGradientStart)
-            )
-          ),
-          rgbs[2]
-        ),
-        forToolbar
-      );
-      baseStops.push(
-        `${color} calc(var(--zen-gradient-base-start) + ${position} * var(--zen-gradient-base-span))`
-      );
-    }
+    const baseStops = baseGradientColors(rgbs).map(({ position, rgb }) => {
+      const color = this.#colorStop(rgb, forToolbar);
+      return `${color} calc(var(--zen-gradient-base-start) + ${position} * var(--zen-gradient-base-span))`;
+    });
     const layers = [
       `linear-gradient(var(--zen-gradient-base-angle), ${baseStops.join(", ")}) 0 0 / 100% 100% no-repeat`,
     ];
@@ -1807,7 +1697,9 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
 
   /**
    * Every colour the sidebar text of a theme can be drawn on. Text can sit
-   * over any part of the gradient, so each of its colours counts.
+   * over any part of the gradient, so each of its colours counts, and so do
+   * the colours painted between them, which can be lighter or darker than
+   * either end. Three-colour overlay strips are not sampled.
    *
    * @param {Array} colors - The theme's gradient colours.
    * @returns {number[][]} Painted [r, g, b] backgrounds.
@@ -1817,9 +1709,23 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     if (!themedColors.length) {
       return [this.getToolbarModifiedBaseRaw().slice(0, 3)];
     }
-    return themedColors.map(color =>
+    const stops = themedColors.map(color =>
       this.#textBackground(this.#colorToRGB(color), color.isCustom)
     );
+    if (themedColors.length === 1) {
+      return stops;
+    }
+    if (themedColors.some(color => color.isCustom)) {
+      // getGradient draws these as a plain linear-gradient of the stops.
+      return [...stops, ...srgbGradientSamples(stops)];
+    }
+    const ordered = [...themedColors].sort(
+      (a, b) => (b.isPrimary ? 1 : 0) - (a.isPrimary ? 1 : 0)
+    );
+    const base = baseGradientColors(
+      ordered.map(color => this.#colorToRGB(color))
+    ).map(({ rgb }) => this.#textBackground(rgb));
+    return [...stops, ...base];
   }
 
   /**
