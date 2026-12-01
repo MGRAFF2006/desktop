@@ -30,6 +30,8 @@ ChromeUtils.defineESModuleGetters(
       "moz-src:///zen/library/sections/ZenLibrarySpacesSection.mjs",
     ZenLibrarySpaceRoutingSection:
       "moz-src:///zen/library/sections/ZenLibrarySpaceRoutingSection.mjs",
+    ZenLibrarySnoozedSection:
+      "moz-src:///zen/library/sections/ZenLibrarySnoozedSection.mjs",
   },
   { global: "current" }
 );
@@ -108,6 +110,7 @@ export class ZenLibrary extends MozLitElement {
       ...(!window.gZenWorkspaces.privateWindowOrDisabled
         ? {
             spaces: lazy.ZenLibrarySpacesSection,
+            snoozed: lazy.ZenLibrarySnoozedSection,
           }
         : {}),
       history: lazy.ZenLibraryHistorySection,
