@@ -1292,6 +1292,19 @@
             );
           }
         }
+        // As upstream, a tab entering a pinned folder becomes pinned.
+        // Reordering inside it and ordinary folders keep each tab's flag.
+        if (
+          destination?.isZenFolder &&
+          destination.pinned &&
+          item.group !== destination &&
+          !item.isZenFolder &&
+          !item.group?.hasAttribute("split-view-group")
+        ) {
+          for (const tab of isTab(item) ? [item] : item.tabs || []) {
+            gBrowser.pinTab(tab);
+          }
+        }
         gBrowser.zenHandleTabMove(item, () => {
           if (item.isZenFolder && !destination?.isZenFolder) {
             item.pinned = container === workspace.pinnedTabsContainer;

@@ -17,6 +17,7 @@ add_task(async function test_regular_folder_mixed_rows_and_unpack() {
   }
   const folder = gZenFolders.createFolder([child], {
     insertBefore: child,
+    pinned: false,
     renameFolder: false,
   });
   registerCleanupFunction(async () => {
@@ -119,7 +120,7 @@ add_task(
       renameFolder: false,
     });
     try {
-      legacy.addTabs([normal]);
+      legacy.addTabs([normal], null, { preservePinState: true });
       ordinary.addTabs([pin]);
       const homepageTabs = HomePage.getTabsForCustomHomepage(window);
       Assert.ok(
@@ -250,7 +251,7 @@ add_task(
     legacy.addEventListener("TabGroupRemoved", onRemoved);
     ordinary.addEventListener("TabGroupRemoved", onRemoved);
     try {
-      legacy.addTabs([normal]);
+      legacy.addTabs([normal], null, { preservePinState: true });
       ordinary.addTabs([pin]);
       gBrowser.ungroupTab(normal);
       Assert.equal(
@@ -258,7 +259,7 @@ add_task(
         gZenWorkspaces.activeWorkspaceElement.tabsContainer,
         "native ungroup rescues ordinary children to ordinary roots"
       );
-      legacy.addTabs([normal]);
+      legacy.addTabs([normal], null, { preservePinState: true });
       const legacyRemoved = BrowserTestUtils.waitForEvent(
         legacy,
         "TabGroupRemoved"

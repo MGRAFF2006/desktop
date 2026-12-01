@@ -678,7 +678,8 @@ class nsZenSpacesSyncApplier {
       }
       const folder = data.folderId && this.#itemIn(win, data.folderId);
       if (folder?.isZenFolder) {
-        folder.addTabs([tab]);
+        // The record's pin flag was applied above; a mixed tree stays mixed.
+        folder.addTabs([tab], null, { preservePinState: true });
       }
     }
     lazy.ZenWindowSync.on_TabOpen({ target: tab }, { ignoreExistingId: true });
@@ -825,7 +826,7 @@ class nsZenSpacesSyncApplier {
     }
     const target = wantFolder && this.#itemIn(win, wantFolder);
     if (target?.isZenFolder) {
-      target.addTabs([item]);
+      target.addTabs([item], null, { preservePinState: true });
     } else if (!wantFolder && currentFolder) {
       // ungroupTab pops a single nesting level. An item inside a subfolder
       // lands inside the parent folder, so keep going until it is actually
