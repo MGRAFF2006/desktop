@@ -787,6 +787,8 @@ test("an unload whose window closes doesn't hang the burn", async () => {
   ]);
 
   assert.notEqual(result, "hung", "the burn finishes");
+  // The tab went with its window; nothing of it is left to report.
+  assert.deepEqual(result.failures, []);
   assert.equal(ZenFire.isBurning, false);
 });
 
@@ -809,6 +811,21 @@ test("a burn waits for a slow answer to a leave-page prompt", async () => {
   assert.ok(pinned.hasAttribute("pending"), "the tab is unloaded");
   assert.equal(result.unloadedTabs, 1);
   assert.deepEqual(result.failures, [], "a complete burn");
+});
+
+test("tabs of a window closed while they close aren't failures", async () => {
+  resetEnv();
+  const glance = makeTab("https://glance.com/", {
+    attributes: ["glance-id"],
+  });
+  const window = browserWindow([glance]);
+  // The window closes while its Glance tab is still closing.
+  env.onCloseTabs = () => setTimeout(() => window.close(), 0);
+  env.windows = [window];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(result.failures, []);
 });
 
 test("a window closed during the burn is skipped", async () => {

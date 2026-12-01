@@ -662,8 +662,8 @@ class nsZenFire {
             closed.add(this.#tabKey(tab));
           }
           // A tab still open after the timeout keeps a live page while its
-          // data is cleared.
-          if (closedHere.length < batch.length) {
+          // data is cleared. Tabs that went with their window are gone.
+          if (closedHere.length < batch.length && !window.closed) {
             failed = true;
           }
         }
@@ -680,7 +680,8 @@ class nsZenFire {
           // stays live while its data is cleared and can write it back.
           if (tab.hasAttribute("pending")) {
             unloaded.add(this.#tabKey(tab));
-          } else {
+          } else if (!window.closed) {
+            // A tab that went with its window is gone, not live.
             failed = true;
           }
         }
