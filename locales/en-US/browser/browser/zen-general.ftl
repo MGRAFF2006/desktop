@@ -209,8 +209,9 @@ zen-fire-confirm-message =
     Kept:
     • { $fireproofCount ->
         [0] Fireproof sites: none yet. Mark a site fireproof in its site panel.
-       *[other] Fireproof sites, with their logins and history: { $fireproofSites }
+       *[other] Fireproof sites’ own cookies, site data and history: { $fireproofSites }
     }
+      If a site signs you in through another site, such as a Microsoft or Google sign-in page, mark that site fireproof too.
     • Passwords, bookmarks, downloads, form history, site permissions and Firefox Sync
     • Tabs, cookies and site data in private windows
 
@@ -229,4 +230,4 @@ zen-site-fireproof = Fire button
 zen-site-fireproof-toggle =
     .label = Fireproof this site
 zen-site-fireproof-description-off = Burning data signs you out of { $site }.
-zen-site-fireproof-description-on = Burning data keeps you signed in to { $site }. Its cookies and site data stay.
+zen-site-fireproof-description-on = Burning data keeps the cookies and site data of { $site }. If it signs you in through another site, mark that site fireproof too.

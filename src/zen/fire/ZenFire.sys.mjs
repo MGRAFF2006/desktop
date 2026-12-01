@@ -3,8 +3,10 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 // The Fire button: one deliberate action that burns browsing data, except for
-// sites the user marked "fireproof". Fireproof sites keep their cookies, site
-// data and history, so their logins survive.
+// sites the user marked "fireproof". Fireproof sites keep their own cookies,
+// site data and history. That protects only the site itself: data of other
+// sites embedded in it, and a separate sign-in site it relies on (such as a
+// Microsoft or Google login page), are burned unless they are fireproof too.
 //
 // A fireproof mark is a "zen-fireproof" permission on https://<site>, where
 // <site> is the base domain ("example.co.uk" for "mail.example.co.uk"). Using
@@ -12,12 +14,18 @@
 // clearing below, which never clears permissions.
 //
 // A burn, in order:
-// 1. closes or unloads the tabs of burned sites in normal windows,
-// 2. clears cookies and site storage of each burned site that has any,
-// 3. removes the history of burned sites in one Places call,
-// 4. forgets recently closed tabs and windows that visited a burned site,
-// 5. clears caches.
-// Private windows and private browsing data are never touched.
+// 1. lists the sites with data and the history, before anything changes,
+// 2. closes or unloads the tabs of burned sites in normal windows,
+// 3. clears cookies and site storage of each burned site that has any, and
+//    HSTS and similar per-site state of burned sites known only from history,
+// 4. removes the history of burned sites in one Places call,
+// 5. forgets recently closed tabs, and whole recently closed windows, that
+//    visited a burned site,
+// 6. clears caches.
+// Private windows' tabs, cookies and site storage are left alone. The cache
+// clear covers private windows too, and Firefox's HSTS, EME, reports and
+// credential-manager cleaners ignore the non-private pattern, so a burned
+// site's private HSTS entry, for example, is reset as well.
 
 // No static imports, so the node tests can load this module with stubs.
 const lazy = {};
@@ -421,7 +429,9 @@ class nsZenFire {
 
   /**
    * Closes tabs and waits until each has started closing, or until the
-   * timeout.
+   * timeout. A closing page's unload handlers and in-flight requests (such
+   * as a beacon whose response sets a cookie) can still land after the
+   * clear; that gap is accepted.
    *
    * @param {Window} window
    * @param {MozTabbrowserTab[]} tabs
@@ -696,7 +706,9 @@ class nsZenFire {
         }
       }
     }
-    // Firefox keeps no closed private windows.
+    // Firefox keeps no closed private windows. A closed window is forgotten
+    // as a whole, its fireproof tabs too, if any of its tabs visited a
+    // burned site.
     for (const closedWindow of SessionStore.getClosedWindowData()) {
       const tabs = [
         ...(closedWindow.tabs || []),
