@@ -13,6 +13,8 @@ support-files = [
 
 ["browser_site_control_shows_installed_addons.js"]
 
+["browser_site_data_fireproof.js"]
+
 ["browser_site_data_panel_opens.js"]
 
 ["browser_site_data_permission_toggle.js"]
