@@ -55,6 +55,18 @@ const MAX_LISTED_SITES = 5;
 // input and painting run between batches.
 const CLEAR_BATCH_SIZE = 10;
 
+// Sites with cookies or storage take the full set of cleaners, which costs a
+// few milliseconds per site, so they go in smaller batches.
+const FULL_CLEAR_BATCH_SIZE = 4;
+
+// Tabs close this many at a time, and unload one at a time, with a yield in
+// between: each closed or unloaded tab tears down a browser and relayouts the
+// tab strip.
+const TAB_CLOSE_BATCH_SIZE = 4;
+
+// Reading history yields after this many rows.
+const HISTORY_ROWS_PER_TURN = 500;
+
 // History is removed this many pages per Places call, with a turn of the
 // event loop in between. One call for thousands of pages notifies every
 // "page-removed" listener in one go and can freeze the browser.
@@ -491,28 +503,47 @@ class nsZenFire {
         for (const tab of close) {
           closedSites.add(this.#describeTab(tab).site);
         }
-        if (close.length) {
-          const closedHere = await this.#closeTabs(window, close);
+        // Close the selected tab last. Closing it earlier would select, and
+        // so load, another tab that is about to close.
+        const selected = window.gBrowser.selectedTab;
+        if (close.includes(selected)) {
+          close.splice(close.indexOf(selected), 1);
+          close.push(selected);
+        }
+        for (let i = 0; i < close.length; i += TAB_CLOSE_BATCH_SIZE) {
+          if (i) {
+            await yieldToEventLoop();
+          }
+          // Synced copies of these tabs in this window may have closed with
+          // an earlier batch.
+          const batch = close
+            .slice(i, i + TAB_CLOSE_BATCH_SIZE)
+            .filter(tab => !tab.closing);
+          if (!batch.length) {
+            continue;
+          }
+          const closedHere = await this.#closeTabs(window, batch);
           for (const tab of closedHere) {
             closed.add(this.#tabKey(tab));
           }
           // A tab still open after the timeout keeps a live page while its
           // data is cleared.
-          if (closedHere.length < close.length) {
+          if (closedHere.length < batch.length) {
             failed = true;
           }
         }
-        if (unload.length) {
-          await window.gBrowser.explicitUnloadTabs(unload);
-          for (const tab of unload) {
-            // A page can refuse to unload from its beforeunload handler, or
-            // the unload can be blocked for the whole window. Its page then
-            // stays live while its data is cleared and can write it back.
-            if (tab.hasAttribute("pending")) {
-              unloaded.add(this.#tabKey(tab));
-            } else {
-              failed = true;
-            }
+        for (const [i, tab] of unload.entries()) {
+          if (i || close.length) {
+            await yieldToEventLoop();
+          }
+          await window.gBrowser.explicitUnloadTabs([tab]);
+          // A page can refuse to unload from its beforeunload handler, or
+          // the unload can be blocked for the whole window. Its page then
+          // stays live while its data is cleared and can write it back.
+          if (tab.hasAttribute("pending")) {
+            unloaded.add(this.#tabKey(tab));
+          } else {
+            failed = true;
           }
         }
       } catch (error) {
@@ -654,14 +685,14 @@ class nsZenFire {
    *   by its exact hosts.
    * @param {string[]} failures - Sites that fail are added here
    */
-  async #clearSites(jobs, failures) {
-    for (let i = 0; i < jobs.length; i += CLEAR_BATCH_SIZE) {
+  async #clearSites(jobs, failures, batchSize) {
+    for (let i = 0; i < jobs.length; i += batchSize) {
       if (i) {
         await yieldToEventLoop();
       }
       await Promise.all(
         jobs
-          .slice(i, i + CLEAR_BATCH_SIZE)
+          .slice(i, i + batchSize)
           .map(async ({ site, flags, principals }) => {
             const failed = principals
               ? await this.#clearExactSite(site, principals, flags)
@@ -689,7 +720,10 @@ class nsZenFire {
     );
     const siteOfOrigin = new Map();
     const pages = [];
-    for (const row of rows) {
+    for (const [i, row] of rows.entries()) {
+      if (i && i % HISTORY_ROWS_PER_TURN === 0) {
+        await yieldToEventLoop();
+      }
       // The host may carry a port, so let a URI take it apart.
       const origin =
         row.getResultByName("prefix") + row.getResultByName("host");
@@ -752,15 +786,26 @@ class nsZenFire {
   /**
    * Burns browsing data without asking. Use `confirmAndBurn` from the UI.
    *
+   * @param {object} [options]
+   * @param {function(string): void} [options.onStep] - Called after each
+   *   step with its name; the timing probe uses it to place main-thread
+   *   pauses.
    * @returns {Promise<{closedTabs: number, unloadedTabs: number, clearedSites: string[], historySites: string[], historyPages: number, failures: string[]}|null>}
    *   What was burned, or null if a burn was already running. `failures`
    *   names the sites or parts that could not be cleared.
    */
-  async burn() {
+  async burn({ onStep } = {}) {
     if (this.#burning) {
       return null;
     }
     this.#burning = true;
+    const step = name => {
+      try {
+        onStep?.(name);
+      } catch (error) {
+        console.error(error);
+      }
+    };
     try {
       const fireproofSites = this.fireproofSites();
       const failures = [];
@@ -775,6 +820,7 @@ class nsZenFire {
         console.error("ZenFire: could not list sites with data", error);
         failures.push("site data");
       }
+      step("sites listed");
       let pages = null;
       try {
         pages = await this.#historyPages();
@@ -782,6 +828,7 @@ class nsZenFire {
         console.error("ZenFire: could not read history", error);
         failures.push("history");
       }
+      step("history read");
 
       // Tabs go before any clearing, so no live page writes its data back
       // after it is cleared.
@@ -789,6 +836,7 @@ class nsZenFire {
       if (tabs.failed) {
         failures.push("tabs");
       }
+      step("tabs closed");
 
       // A site marked while the tabs closed stays protected.
       for (const site of this.fireproofSites()) {
@@ -826,13 +874,20 @@ class nsZenFire {
         }
       };
       forgetSessionStorage();
+      await yieldToEventLoop();
       await this.#clearSites(
-        [
-          ...clearedSites.map(site => job(site, siteDataFlags())),
-          ...historySites.map(site => job(site, historySiteFlags())),
-        ],
-        failures
+        clearedSites.map(site => job(site, siteDataFlags())),
+        failures,
+        FULL_CLEAR_BATCH_SIZE
       );
+      step("sites with data cleared");
+      await yieldToEventLoop();
+      await this.#clearSites(
+        historySites.map(site => job(site, historySiteFlags())),
+        failures,
+        CLEAR_BATCH_SIZE
+      );
+      step("sites cleared");
       forgetSessionStorage();
 
       // Bookmarked pages keep their bookmark.
@@ -850,15 +905,18 @@ class nsZenFire {
         console.error("ZenFire: could not remove history", error);
         failures.push("history");
       }
+      step("history removed");
       try {
         this.#forgetClosedTabs(isBurned);
       } catch (error) {
         console.error("ZenFire: could not forget closed tabs", error);
         failures.push("closed tabs");
       }
+      step("closed tabs forgotten");
       if (await this.#clearCaches()) {
         failures.push("caches");
       }
+      step("caches cleared");
       if (failures.length) {
         console.error("ZenFire: some data could not be burned", failures);
       }

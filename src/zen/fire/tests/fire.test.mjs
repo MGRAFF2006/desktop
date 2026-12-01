@@ -189,13 +189,14 @@ globalThis.Services = {
     dispatchToMainThread(callback) {
       env.yields++;
       env.timeline.push("yield");
-      env.clearedSites.push({ yield: true });
+      env.events.push("yield");
       setImmediate(callback);
     },
   },
   clearData: {
     deleteDataFromSite(site, pattern, isUserRequest, flags, callback) {
       env.clearedSites.push({ site, pattern, isUserRequest, flags });
+      env.timeline.push({ site });
       callback(0);
     },
     deleteDataFromPrincipal(principal, isUserRequest, flags, callback) {
@@ -270,6 +271,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
       tabs,
       removeTabs(list, options) {
         env.events.push("close tabs");
+        env.timeline.push(`close ${list.length}`);
         window.removed.push({ list, options });
         for (const tab of list) {
           // Glance finishes closing its tabs later; this one never does.
@@ -279,6 +281,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
         }
       },
       async explicitUnloadTabs(list) {
+        env.events.push(`unload ${list.length}`);
         window.unloaded.push(list);
         for (const tab of list) {
           // A page refusing to unload stays loaded.
@@ -463,6 +466,21 @@ test("burning a parent of a fireproof site spares the fireproof subdomain", asyn
   );
 });
 
+// The most sites cleared in a row without a yield in between.
+function longestRunWithoutYield() {
+  let run = 0;
+  let longest = 0;
+  for (const entry of env.timeline) {
+    if (entry === "yield") {
+      run = 0;
+    } else if (entry?.site) {
+      run++;
+      longest = Math.max(longest, run);
+    }
+  }
+  return longest;
+}
+
 test("clearing hundreds of sites yields to the event loop between small batches", async () => {
   resetEnv();
   env.historyRows = Array.from({ length: 95 }, (_, i) => [
@@ -475,18 +493,9 @@ test("clearing hundreds of sites yields to the event loop between small batches"
 
   // At most 10 sites run between two yields, so input and painting get a
   // turn while hundreds of history-only sites are cleared.
-  let run = 0;
-  let longest = 0;
-  for (const entry of env.clearedSites) {
-    run = entry.yield ? 0 : run + 1;
-    longest = Math.max(longest, run);
-  }
+  const longest = longestRunWithoutYield();
   assert.ok(longest <= 10, `${longest} sites ran without a yield`);
-  assert.equal(
-    env.clearedSites.filter(entry => !entry.yield).length,
-    95,
-    "every site is still cleared"
-  );
+  assert.equal(env.clearedSites.length, 95, "every site is still cleared");
 });
 
 test("history is removed in chunks with a yield in between", async () => {
@@ -506,6 +515,77 @@ test("history is removed in chunks with a yield in between", async () => {
   assert.deepEqual(history, [250, "yield", 250, "yield", 100]);
   assert.equal(env.removedHistory.length, 600);
   assert.equal(result.historyPages, 600);
+});
+
+test("a burn yields while reading history and between groups of tabs", async () => {
+  resetEnv();
+  env.historyRows = Array.from({ length: 1200 }, (_, i) => [
+    `https://news.com/${i}`,
+    "https://",
+    "news.com",
+  ]);
+  const tabs = Array.from({ length: 9 }, (_, i) =>
+    makeTab(`https://t${i}.com/`)
+  );
+  const pinned = [
+    makeTab("https://p1.com/", { pinned: true }),
+    makeTab("https://p2.com/", { pinned: true }),
+  ];
+  const window = browserWindow([...tabs, ...pinned]);
+  window.gBrowser.selectedTab = tabs[0];
+  env.windows = [window];
+  const steps = [];
+
+  const result = await ZenFire.burn({ onStep: step => steps.push(step) });
+
+  // Reading 1,200 history rows yields twice before any tab closes.
+  const beforeTabs = env.events.slice(0, env.events.indexOf("close tabs"));
+  assert.deepEqual(beforeTabs, ["collect", "yield", "yield"]);
+  // Tabs close at most 4 at a time and unload one at a time, with a yield
+  // between groups.
+  const tabEvents = env.timeline
+    .slice(env.timeline.findIndex(entry => String(entry).startsWith("close")))
+    .filter(entry => entry === "yield" || String(entry).startsWith("close"));
+  assert.deepEqual(tabEvents.slice(0, 5), [
+    "close 4",
+    "yield",
+    "close 4",
+    "yield",
+    "close 1",
+  ]);
+  assert.deepEqual(
+    env.events.filter(event => event.startsWith("unload")),
+    ["unload 1", "unload 1"]
+  );
+  assert.equal(result.closedTabs, 9);
+  assert.equal(result.unloadedTabs, 2);
+  // The selected tab closes last, so no tab that is about to close gets
+  // selected and loaded in between.
+  assert.deepEqual(window.removed.at(-1).list, [tabs[0]]);
+  // Steps the probe uses to place main-thread pauses.
+  for (const step of [
+    "sites listed",
+    "history read",
+    "tabs closed",
+    "sites cleared",
+    "history removed",
+    "caches cleared",
+  ]) {
+    assert.ok(steps.includes(step), `step ${step}`);
+  }
+});
+
+test("sites with data are cleared at most 4 at a time", async () => {
+  resetEnv();
+  env.principals = Array.from({ length: 9 }, (_, i) =>
+    makePrincipal(`https://d${i}.com`)
+  );
+
+  await ZenFire.burn();
+
+  const longest = longestRunWithoutYield();
+  assert.ok(longest <= 4, `${longest} sites with data ran without a yield`);
+  assert.equal(env.clearedSites.length, 9);
 });
 
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {
@@ -617,7 +697,8 @@ test("a burn closes tabs of burned sites, unloads pinned ones, and leaves privat
   assert.equal(normal.removed[0].options.skipSessionStore, true);
   assert.equal(normal.removed[0].options.skipGroupCheck, true);
   assert.equal(normal.removed[0].options.closeWindowWithLastTab, false);
-  assert.deepEqual(normal.unloaded, [[pinnedChat, essentialOfBurnedSite]]);
+  // One at a time, so the browser stays responsive.
+  assert.deepEqual(normal.unloaded, [[pinnedChat], [essentialOfBurnedSite]]);
   assert.deepEqual(privateWindow.removed, []);
   assert.deepEqual(privateWindow.unloaded, []);
   assert.equal(result.closedTabs, 2);
@@ -785,7 +866,7 @@ test("a failure to list sites with data doesn't abort the burn", async () => {
   const result = await ZenFire.burn();
 
   // Sites are listed before any tab closes.
-  assert.deepEqual(env.events, ["collect", "close tabs"]);
+  assert.deepEqual(env.events.slice(0, 2), ["collect", "close tabs"]);
   assert.ok(result.failures.includes("site data"));
   // Everything else still runs.
   assert.deepEqual(
