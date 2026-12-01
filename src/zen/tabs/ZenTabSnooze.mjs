@@ -47,6 +47,15 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     return PrivateBrowsingUtils.isWindowPrivate(window);
   }
 
+  /**
+   * Tabs saved for later can only be found again in the Library.
+   *
+   * @returns {boolean}
+   */
+  get canSaveForLater() {
+    return Services.prefs.getBoolPref("zen.library.enabled", true);
+  }
+
   async #markReady() {
     // Reopened tabs need the restored session and this window's spaces.
     await SessionStore.promiseAllWindowsRestored;
@@ -133,6 +142,9 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       presetId,
       new Date(now)
     );
+    if (wakeAt === null && !this.canSaveForLater) {
+      return;
+    }
     const requested = tabs.filter(tab => this.canSnooze(tab));
     if (!requested.length || wakeAt === undefined) {
       return;
@@ -452,6 +464,9 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     const now = Date.now();
     const items = [];
     for (const preset of lazy.ZenTabSnoozeModel.snoozePresets(new Date(now))) {
+      if (preset.wakeAt === null && !this.canSaveForLater) {
+        continue;
+      }
       if (preset.wakeAt === null) {
         items.push(document.createXULElement("menuseparator"));
       }

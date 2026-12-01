@@ -510,6 +510,7 @@ function windowHarness({
   spaces = ["space-1", "active"],
   folder = null,
   windows = [],
+  libraryEnabled = true,
 } = {}) {
   const calls = [];
   const tabs = [];
@@ -573,8 +574,15 @@ function windowHarness({
         },
       },
       wm: { getEnumerator: () => windows },
+      prefs: {
+        getBoolPref: name => {
+          assert.equal(name, "zen.library.enabled");
+          return libraryEnabled;
+        },
+      },
     },
     PrivateBrowsingUtils: { isWindowPrivate: () => false },
+    URL,
     document: { getElementById: id => (folder?.id === id ? folder : null) },
     gBrowser,
     gZenWorkspaces: {
@@ -837,4 +845,15 @@ test("every wake time shows its time in the system's time style", () => {
     snooze.formatWakeTime(local(2026, 12, 10, 9, 0).getTime(), now),
     "<dateStyle+timeStyle>"
   );
+});
+
+test("save for later needs the Library, where saved tabs are listed", async () => {
+  const harness = windowHarness({ libraryEnabled: false });
+  await harness.snooze.snoozeTabs([openTab()], "until-reopened");
+  same(harness.stored, [], "nothing is saved where it can't be found");
+  same(harness.toasts, []);
+  assert.equal(harness.snooze.canSaveForLater, false);
+
+  await harness.snooze.snoozeTabs([openTab()], "tomorrow");
+  assert.equal(harness.stored.length, 1, "timed snoozes still work");
 });

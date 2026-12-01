@@ -158,7 +158,9 @@ const globalActionsTemplate = [
         "until-reopened"
       ),
     icon: "chrome://browser/skin/zen-icons/save.svg",
+    // Saved tabs can only be found again in the Library.
     isAvailable: window =>
+      lazy.libraryEnabled &&
       !!window.gZenTabSnooze?.canSnooze(window.gBrowser.selectedTab),
   },
   {

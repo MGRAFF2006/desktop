@@ -14,6 +14,10 @@ const { PromiseTestUtils } = ChromeUtils.importESModule(
 // Firefox 160's tab context menu asks for a string it doesn't ship.
 PromiseTestUtils.allowMatchingRejectionsGlobally(/menu-bookmark-tab/);
 
+const { globalActions } = ChromeUtils.importESModule(
+  "resource:///modules/ZenUBGlobalActions.sys.mjs"
+);
+
 const Library = customElements.get("zen-library");
 const PAGE = "https://example.com/browser/";
 
@@ -257,6 +261,47 @@ add_task(
     await forgetAllSnoozedTabs();
   }
 );
+
+add_task(async function test_save_for_later_needs_the_library() {
+  await SpecialPowers.pushPrefEnv({ set: [["zen.library.enabled", false]] });
+  await forgetAllSnoozedTabs();
+  const tab = await openPage(`${PAGE}?no-library`);
+  const tabMenu = await openTabMenu(tab);
+  const popup = document.getElementById("context_zenSnoozeTabPopup");
+  const popupShown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  document.getElementById("context_zenSnoozeTab").openMenu(true);
+  await popupShown;
+  const presets = [...popup.querySelectorAll("menuitem")].map(
+    item => item.dataset.preset
+  );
+  Assert.ok(presets.includes("tomorrow"), "timed snoozes are still offered");
+  Assert.ok(!presets.includes("until-reopened"), "save for later is not");
+  Assert.ok(!popup.querySelector("menuseparator"), "nor its separator");
+  const hidden = BrowserTestUtils.waitForEvent(tabMenu, "popuphidden");
+  tabMenu.hidePopup();
+  await hidden;
+
+  gBrowser.selectedTab = tab;
+  const action = id => globalActions.find(item => item.l10nId === id);
+  Assert.ok(
+    action("zen-action-snooze-tab").isAvailable(window),
+    "the palette still snoozes until tomorrow"
+  );
+  Assert.ok(
+    !action("zen-action-save-tab-for-later").isAvailable(window),
+    "the palette doesn't save for later"
+  );
+  Assert.ok(
+    !action("zen-action-show-snoozed-tabs").isAvailable(window),
+    "nor show the snoozed tabs"
+  );
+
+  await gZenTabSnooze.snoozeTabs([tab], "until-reopened");
+  Assert.ok(tab.isConnected && !tab.closing, "the tab stays open");
+  Assert.deepEqual(await ZenTabSnoozeStore.getEntries(), [], "nothing saved");
+  BrowserTestUtils.removeTab(tab);
+  await SpecialPowers.popPrefEnv();
+});
 
 add_task(async function test_private_windows_cannot_snooze() {
   const win = await BrowserTestUtils.openNewBrowserWindow({ private: true });
