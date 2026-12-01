@@ -10,6 +10,7 @@ EXTRA_JS_MODULES.zen += [
   "ZenSpaceIcons.mjs",
   "ZenSpaceManager.mjs",
   "ZenSpacesSwipe.mjs",
+  "ZenThemeContrast.mjs",
 ]
 
 SOURCES += [

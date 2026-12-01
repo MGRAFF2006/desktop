@@ -281,7 +281,7 @@
     margin-left: auto !important;
     transition: opacity 0.1s;
     order: 5;
-    --toolbarbutton-padding-inner: 6px !important;
+    --toolbarbutton-padding-inner: var(--zen-toolbar-button-inner-padding) !important;
     opacity: 0;
     visibility: collapse;
 
