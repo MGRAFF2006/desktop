@@ -82,6 +82,7 @@ function resetEnv() {
     principalsError: null,
     clearedPrincipals: [],
     tabStateCache: new Map(),
+    yields: 0,
     events: [],
   };
 }
@@ -180,6 +181,13 @@ globalThis.Services = {
       env.notifications.push([topic, data]),
   },
   wm: { getEnumerator: () => env.windows },
+  tm: {
+    dispatchToMainThread(callback) {
+      env.yields++;
+      env.clearedSites.push({ yield: true });
+      setImmediate(callback);
+    },
+  },
   clearData: {
     deleteDataFromSite(site, pattern, isUserRequest, flags, callback) {
       env.clearedSites.push({ site, pattern, isUserRequest, flags });
@@ -447,6 +455,32 @@ test("burning a parent of a fireproof site spares the fireproof subdomain", asyn
       entry => entry.host === "localhost" && entry.flags & CLEAR.CLEAR_COOKIES
     ),
     "localhost's own cookies are cleared by exact host"
+  );
+});
+
+test("clearing hundreds of sites yields to the event loop between small batches", async () => {
+  resetEnv();
+  env.historyRows = Array.from({ length: 95 }, (_, i) => [
+    `https://s${i}.com/`,
+    "https://",
+    `s${i}.com`,
+  ]);
+
+  await ZenFire.burn();
+
+  // At most 10 sites run between two yields, so input and painting get a
+  // turn while hundreds of history-only sites are cleared.
+  let run = 0;
+  let longest = 0;
+  for (const entry of env.clearedSites) {
+    run = entry.yield ? 0 : run + 1;
+    longest = Math.max(longest, run);
+  }
+  assert.ok(longest <= 10, `${longest} sites ran without a yield`);
+  assert.equal(
+    env.clearedSites.filter(entry => !entry.yield).length,
+    95,
+    "every site is still cleared"
   );
 });
 

@@ -49,9 +49,11 @@ const TAB_CLOSE_TIMEOUT_MS = 2000;
 // The confirmation names at most this many fireproof sites.
 const MAX_LISTED_SITES = 5;
 
-// Sites are cleared this many at a time, so a burn of hundreds of sites
-// leaves the browser responsive between batches.
-const CLEAR_BATCH_SIZE = 20;
+// Sites are cleared this many at a time, with a turn of the event loop in
+// between. Most cleaners do their work synchronously and resolve right away,
+// so without the yield the batches can chain into one long task; with it,
+// input and painting run between batches.
+const CLEAR_BATCH_SIZE = 10;
 
 /**
  * Cleared for each burned site that has cookies or site storage. Each of these
@@ -642,6 +644,9 @@ class nsZenFire {
    */
   async #clearSites(jobs, failures) {
     for (let i = 0; i < jobs.length; i += CLEAR_BATCH_SIZE) {
+      if (i) {
+        await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+      }
       await Promise.all(
         jobs
           .slice(i, i + CLEAR_BATCH_SIZE)
