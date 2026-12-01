@@ -520,6 +520,33 @@ body,
       --arrowpanel-color: #eee6d8 !important;
     }
 
+    /* Spaces paint their own gradient, text colour and scheme on these
+     * elements (inline styles and the light/dark scheme includes), and an
+     * element's own value beats one inherited from :root. */
+    #browser,
+    zen-workspace,
+    #zen-browser-background,
+    #zen-toolbar-background {
+      color-scheme: dark !important;
+    }
+
+    zen-workspace {
+      --zen-primary-color: #efa34f !important;
+      --toolbox-textcolor: #eee6d8 !important;
+    }
+
+    #zen-browser-background,
+    #zen-toolbar-background {
+      --zen-main-browser-background: #121416 !important;
+      --zen-main-browser-background-old: #121416 !important;
+      --zen-main-browser-background-toolbar: #1e2124 !important;
+      --zen-main-browser-background-toolbar-old: #1e2124 !important;
+
+      & .zen-browser-grain {
+        display: none !important;
+      }
+    }
+
     #zen-browser-background {
       background: #121416 !important;
     }
