@@ -304,6 +304,12 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
     await Promise.allSettled(
       background.getAnimations().map(animation => animation.finished)
     );
+    // On a cold start the hover tint can still be painted for a moment after
+    // the pointer has left; the resting fill must arrive, or this times out.
+    await TestUtils.waitForCondition(
+      () => getComputedStyle(background).backgroundColor === kCollapsed,
+      `${name} window: the collapsed URL bar settles on the preset surface`
+    ).catch(() => {});
     let style = getComputedStyle(background);
     is(
       style.backgroundColor,
