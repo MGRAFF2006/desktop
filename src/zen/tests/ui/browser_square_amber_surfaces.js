@@ -479,20 +479,27 @@ add_task(async function test_surfaces_return_when_preset_is_off() {
   });
 
   const urlbarBackground = gURLBar.querySelector(".urlbar-background");
+  // The edge belongs to the collapsed bar, so check it unfocused.
+  gURLBar.blur();
+  await TestUtils.waitForCondition(
+    () =>
+      !gURLBar.hasAttribute("focused") &&
+      !gURLBar.hasAttribute("breakout-extend"),
+    "The URL bar is collapsed"
+  );
+  ok(
+    !/inset/.test(getComputedStyle(urlbarBackground).boxShadow),
+    "Without the preset the collapsed URL bar has no inset edge"
+  );
   gURLBar.focus();
   await TestUtils.waitForCondition(
     () => gURLBar.hasAttribute("focused"),
     "The URL bar is focused"
   );
-  const style = getComputedStyle(urlbarBackground);
   isnot(
-    style.outlineColor,
+    getComputedStyle(urlbarBackground).outlineColor,
     "rgb(239, 163, 79)",
     "Without the preset the focused URL bar has no amber outline"
-  );
-  ok(
-    !/inset/.test(style.boxShadow),
-    "Without the preset the URL bar has no inset edge"
   );
   gURLBar.blur();
 });

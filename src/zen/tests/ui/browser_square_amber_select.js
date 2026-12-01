@@ -5,7 +5,10 @@
 
 // The square amber preset gives every menupopup the dark scheme. Web page
 // <select> dropdowns are menupopups too, so their items must stay readable
-// on a light page, also when the page sets only a text colour.
+// on a light page: plain, and when the page styles the select. Page styles
+// reach the dropdown only with dom.forms.select.customstyling (the Windows
+// default), so the test turns it on. A transparent or translucent page
+// background is painted over the dropdown's own -moz-Combobox fill.
 
 const PAGE =
   "data:text/html," +
@@ -22,7 +25,20 @@ const PAGE =
     <option style="color: #333">Second option</option>
     <option style="color: #333">Third</option>
   </select>
+  <select id="transparent" style="background: transparent; color: #222">
+    <option>First</option><option>Second option</option><option>Third</option>
+  </select>
+  <select id="translucent" style="background: rgba(255, 255, 255, 0.3); color: #222">
+    <option>First</option><option>Second option</option><option>Third</option>
+  </select>
 </body>`);
+const SELECTS = [
+  "plain",
+  "colored",
+  "options-colored",
+  "transparent",
+  "translucent",
+];
 
 function rgba(css) {
   const c = InspectorUtils.colorToRGBA(css, document);
@@ -46,26 +62,33 @@ function over(fg, alpha, bg) {
   return fg.map((v, i) => v * alpha + bg[i] * (1 - alpha));
 }
 
-// What a popup paints behind an item: the item's or list's own colour, the
-// page's colour that SelectParent passes as a background image, or the
-// panel background.
+// What a popup paints behind an item, composited bottom-up: the popup, its
+// content part (where SelectParent puts the page's colour as a background
+// image over -moz-Combobox), the list, then the item itself. Translucent
+// layers are blended over what is beneath them.
 function paintedBackground(popup, item) {
   const content = popup.shadowRoot?.querySelector('[part~="content"]');
-  for (const el of [item, item.closest("richlistbox"), content, popup]) {
+  const layers = [popup, content, item.closest("richlistbox"), item];
+  let base = null;
+  for (const el of layers) {
     if (!el) {
       continue;
     }
     const style = getComputedStyle(el);
     const image = style.backgroundImage.match(/(?:rgba?|color)\([^)]*\)/);
-    if (image) {
-      return rgba(image[0]).rgb;
-    }
-    const color = rgba(style.backgroundColor);
-    if (color && color.a > 0.5) {
-      return color.rgb;
+    for (const css of [style.backgroundColor, image?.[0]]) {
+      const color = css && rgba(css);
+      if (!color || color.a === 0) {
+        continue;
+      }
+      if (base) {
+        base = over(color.rgb, color.a, base);
+      } else if (color.a > 0.99) {
+        base = color.rgb;
+      }
     }
   }
-  return null;
+  return base;
 }
 
 async function openSelect(browser, id) {
@@ -90,6 +113,9 @@ add_task(async function test_select_dropdowns_stay_readable() {
     ok(true, "The preset leaves colours to the system in forced colours");
     return;
   }
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.forms.select.customstyling", true]],
+  });
   await BrowserTestUtils.withNewTab(PAGE, async browser => {
     for (const amber of [false, true]) {
       for (const [scheme, pref] of [
@@ -102,7 +128,7 @@ add_task(async function test_select_dropdowns_stay_readable() {
             ["zen.view.window.scheme", pref],
           ],
         });
-        for (const id of ["plain", "colored", "options-colored"]) {
+        for (const id of SELECTS) {
           const where = `${amber ? "amber" : "plain"} ${scheme} window, #${id}`;
           const popup = await openSelect(browser, id);
           const items = [...popup.querySelectorAll("menuitem")].filter(
@@ -130,6 +156,7 @@ add_task(async function test_select_dropdowns_stay_readable() {
       }
     }
   });
+  await SpecialPowers.popPrefEnv();
 });
 
 // Form history and saved-login suggestions are panels the preset also
