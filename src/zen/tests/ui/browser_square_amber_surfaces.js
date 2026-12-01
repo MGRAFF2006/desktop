@@ -295,6 +295,15 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
       () => !gURLBar.hasAttribute("focused"),
       "The URL bar is not focused"
     );
+    // The native pointer move is processed asynchronously, and the hover
+    // fill fades out; check the resting fill only after both have settled.
+    await TestUtils.waitForCondition(
+      () => !gURLBar.matches(":hover"),
+      "The URL bar is not hovered"
+    );
+    await Promise.allSettled(
+      background.getAnimations().map(animation => animation.finished)
+    );
     let style = getComputedStyle(background);
     is(
       style.backgroundColor,
