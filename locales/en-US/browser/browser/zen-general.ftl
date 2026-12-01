@@ -224,7 +224,7 @@ zen-fire-burned-toast =
         [one] Burned data of 1 site
        *[other] Burned data of { $siteCount } sites
     }
-zen-fire-burned-partly-toast = Some data couldn’t be burned. The Browser Console lists the sites.
+zen-fire-burned-partly-toast = Some data couldn’t be burned, or a page refused to close. The Browser Console lists what was left.
 zen-site-fireproof = Fire button
 zen-site-fireproof-toggle =
     .label = Fireproof this site

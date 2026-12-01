@@ -471,16 +471,26 @@ class nsZenFire {
           closedSites.add(this.#describeTab(tab).site);
         }
         if (close.length) {
-          for (const tab of await this.#closeTabs(window, close)) {
+          const closedHere = await this.#closeTabs(window, close);
+          for (const tab of closedHere) {
             closed.add(this.#tabKey(tab));
+          }
+          // A tab still open after the timeout keeps a live page while its
+          // data is cleared.
+          if (closedHere.length < close.length) {
+            failed = true;
           }
         }
         if (unload.length) {
           await window.gBrowser.explicitUnloadTabs(unload);
           for (const tab of unload) {
-            // A page can refuse to unload from its beforeunload handler.
+            // A page can refuse to unload from its beforeunload handler, or
+            // the unload can be blocked for the whole window. Its page then
+            // stays live while its data is cleared and can write it back.
             if (tab.hasAttribute("pending")) {
               unloaded.add(this.#tabKey(tab));
+            } else {
+              failed = true;
             }
           }
         }

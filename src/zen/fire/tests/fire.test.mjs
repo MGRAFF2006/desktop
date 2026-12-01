@@ -621,6 +621,26 @@ test("tabs that don't close or unload don't stop the burn or count as burned", a
   assert.equal(result.closedTabs, 1, "the tab still open isn't counted");
   assert.equal(result.unloadedTabs, 0, "the refusing tab isn't counted");
   assert.deepEqual(result.clearedSites, ["glance.com", "news.com"]);
+  // Their pages stayed live while their data was cleared.
+  assert.ok(result.failures.includes("tabs"), "the burn reports it");
+});
+
+test("the toast doesn't claim success when a page refused to unload", async () => {
+  resetEnv();
+  const window = browserWindow([
+    makeTab("https://chat.com/", {
+      pinned: true,
+      attributes: ["refuses-unload"],
+    }),
+  ]);
+  env.windows = [window];
+  env.prompt.answer = 0;
+
+  assert.equal(await ZenFire.confirmAndBurn(window), true);
+  assert.deepEqual(
+    window.toasts.map(toast => toast.id),
+    ["zen-fire-burned-partly-toast"]
+  );
 });
 
 test("nothing burns unless the user confirms; Cancel is the default", async () => {
