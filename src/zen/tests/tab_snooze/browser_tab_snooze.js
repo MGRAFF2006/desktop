@@ -14,6 +14,9 @@ const { PromiseTestUtils } = ChromeUtils.importESModule(
 // Firefox 160's tab context menu asks for a string it doesn't ship.
 PromiseTestUtils.allowMatchingRejectionsGlobally(/menu-bookmark-tab/);
 
+const { TabStateFlusher } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs"
+);
 const { ZenSessionStore } = ChromeUtils.importESModule(
   "resource:///modules/zen/ZenSessionManager.sys.mjs"
 );
@@ -260,37 +263,62 @@ add_task(async function test_an_overdue_tab_wakes_into_the_space_in_use() {
 add_task(
   async function test_snoozing_from_another_window_leaves_nothing_to_reopen() {
     await forgetAllSnoozedTabs();
+    const tabsBefore = new Set(gBrowser.tabs);
     const win = await BrowserTestUtils.openNewBrowserWindow();
     await win.gZenWorkspaces.promiseInitialized;
     await TestUtils.waitForCondition(
       () => win.gZenTabSnooze.ready,
       "the second window can take snoozed tabs"
     );
-    // The page is shown in this window; the second window has a blank copy.
-    const url = `${PAGE}?from-another-window`;
-    const tab = await openPage(url);
-    const copy = await TestUtils.waitForCondition(
-      () => win.document.getElementById(tab.id),
-      "the tab is mirrored into the second window"
-    );
-    Assert.ok(win.gZenTabSnooze.canSnooze(copy), "the copy can be snoozed");
+    const closedUrls = w =>
+      SessionStore.getClosedTabDataForWindow(w).map(
+        data => data.state.entries[(data.state.index || 1) - 1]?.url
+      );
+    // Each page is shown in this window; the second window has a blank copy.
+    // Pages that have been open a while have their history in the session.
+    const openShownHere = async url => {
+      const tab = await openPage(url);
+      await TabStateFlusher.flush(tab.linkedBrowser);
+      const copy = await TestUtils.waitForCondition(
+        () => win.document.getElementById(tab.id),
+        "the tab is mirrored into the second window"
+      );
+      return { tab, copy };
+    };
+    // Late tab state updates can still add a closed tab after it is gone.
+    const settle = () => new Promise(resolve => setTimeout(resolve, 500));
 
+    // Control: closing the copy normally lets this window reopen the page,
+    // so the check below can see a closed tab when there is one.
+    const closedUrl = `${PAGE}?closed-from-another-window`;
+    const closed = await openShownHere(closedUrl);
+    win.gBrowser.removeTab(closed.copy);
+    await TestUtils.waitForCondition(
+      () => !closed.tab.isConnected,
+      "closing the copy closes the page too"
+    );
+    await settle();
+    Assert.ok(
+      closedUrls(window).includes(closedUrl),
+      "a page closed from the other window can be reopened here"
+    );
+
+    const url = `${PAGE}?from-another-window`;
+    const { tab, copy } = await openShownHere(url);
+    Assert.ok(win.gZenTabSnooze.canSnooze(copy), "the copy can be snoozed");
     await win.gZenTabSnooze.snoozeTabs([copy], "tomorrow");
     await TestUtils.waitForCondition(
       () => !tab.isConnected,
       "the copy showing the page closes as well"
     );
-    const closedUrls = w =>
-      SessionStore.getClosedTabDataForWindow(w).map(
-        data => data.state.entries[(data.state.index || 1) - 1]?.url
-      );
+    await settle();
     Assert.ok(
       !closedUrls(window).includes(url),
-      "the window that showed the page can't reopen it from closed tabs"
+      "a snoozed page can't be reopened from closed tabs here"
     );
     Assert.ok(
       !closedUrls(win).includes(url),
-      "nor can the window it was snoozed from"
+      "nor in the window it was snoozed from"
     );
     Assert.deepEqual(
       (await ZenTabSnoozeStore.getEntries()).map(entry => entry.url),
@@ -298,6 +326,10 @@ add_task(
       "it is snoozed once"
     );
     await BrowserTestUtils.closeWindow(win);
+    // The second window's own tabs were mirrored into this one.
+    for (const extra of gBrowser.tabs.filter(t => !tabsBefore.has(t))) {
+      BrowserTestUtils.removeTab(extra);
+    }
     await forgetAllSnoozedTabs();
   }
 );
