@@ -277,6 +277,9 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
         const menuItem = document.createXULElement("menuitem");
         menuItem.setAttribute("label", group.label);
         menuItem.classList.add("context-zen-move-to-folder-item");
+        // Folder names are user text, so the menu derives their accesskeys
+        // like "New Folder" has one.
+        menuItem.toggleAttribute("auto-accesskey", true);
         if (icon) {
           menuItem.setAttribute("image", icon);
         }
@@ -640,11 +643,40 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
       !triggerTab?.group?.hasAttribute("split-view-group") &&
       this.canDropElement({ isZenFolder: true }, triggerTab);
 
+    // The folder belongs to the section the menu was opened in.
+    const pinned = isFromToolbar
+      ? this.isPinnedArea(contextMenu.triggerNode)
+      : gBrowser.zenIsInPinnedSection(triggerTab ?? TabContextMenu.contextTab);
+    if (pinned) {
+      // Tabs entering a pinned folder become pinned, as with "Move to folder"
+      // or a drop. A tab already shown in the pinned section keeps its flag.
+      // An ordinary folder keeps every tab's flag, pinned ones included.
+      for (const tab of tabs) {
+        if (tab && !gBrowser.zenIsInPinnedSection(tab)) {
+          gBrowser.pinTab(tab);
+        }
+      }
+    }
+
     this.createFolder(tabs, {
       insertAfter: !canInsertBefore ? triggerTab?.group : null,
       insertBefore: canInsertBefore ? triggerTab : null,
       renameFolder: true,
+      pinned,
     });
+  }
+
+  /**
+   * Whether a node in the tab strip lies in the pinned or Essentials area.
+   * Everything else (ordinary tabs, the empty space below them) is ordinary.
+   *
+   * @param {Node} node
+   * @returns {boolean}
+   */
+  isPinnedArea(node) {
+    return !!node?.closest?.(
+      ".zen-workspace-pinned-tabs-section, .zen-essentials-container, #zen-essentials"
+    );
   }
 
   async #convertFolderToSpace(folder) {
@@ -765,7 +797,19 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
     return depth + height < this.#ZEN_MAX_SUBFOLDERS;
   }
 
+  /**
+   * Creates a folder holding the given tabs.
+   *
+   * Without `pinned` this keeps the upstream contract: a pinned folder whose
+   * tabs are all pinned. An explicit `pinned` only sets the folder's own
+   * marker and keeps each tab's flag; ordinary folders use `pinned: false`.
+   */
   createFolder(tabs = [], options = {}) {
+    if (options.pinned === undefined) {
+      for (const tab of tabs.filter(Boolean)) {
+        gBrowser.pinTab(tab);
+      }
+    }
     const filteredTabs = [
       ...new Set(
         tabs
@@ -775,12 +819,7 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
           )
       ),
     ];
-    const anchor = options.insertAfter || options.insertBefore;
-    const pinned =
-      options.pinned ??
-      (options.isLiveFolder ? true : undefined) ??
-      anchor?.group?.pinned ??
-      (!!filteredTabs.length && filteredTabs.every(tab => tab.pinned));
+    const pinned = options.pinned ?? true;
     options = { ...options, pinned };
     const workspace = gZenWorkspaces.workspaceElement(
       options.workspaceId || gZenWorkspaces.activeWorkspace
@@ -823,7 +862,8 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
     gZenVerticalTabsManager.animateItemOpen(folder);
 
     folder.creating = true;
-    folder.addTabs(tabs);
+    // Pin state was settled above.
+    folder.addTabs(tabs, null, { preservePinState: true });
     folder.creating = false;
 
     // Fixes bug1953801 and bug1954689
@@ -953,7 +993,7 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
         }
       }
       if (gBrowser.isTab(adopted)) {
-        folder.addTabs([adopted]);
+        folder.addTabs([adopted], null, { preservePinState: true });
       } else {
         gBrowser.zenHandleTabMove(adopted, () => folder.appendChild(adopted));
       }

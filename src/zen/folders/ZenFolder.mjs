@@ -294,7 +294,12 @@ export class nsZenFolder extends MozTabbrowserTabGroup {
     super.on_click(event);
   }
 
-  addTabs(tabs) {
+  /**
+   * As upstream, tabs moved into a pinned folder become pinned. Callers that
+   * rebuild an existing tree (adoption, sync) pass `preservePinState` so each
+   * tab keeps its own flag. Ordinary folders never change a tab's pin state.
+   */
+  addTabs(tabs, _metricsContext, { preservePinState = false } = {}) {
     let tabsFromOutside = [];
     for (let tab of tabs) {
       if (tab.hasAttribute("zen-essential")) {
@@ -304,6 +309,20 @@ export class nsZenFolder extends MozTabbrowserTabGroup {
         tabsFromOutside.push(tab);
       }
     }
+    if (this.pinned && !preservePinState) {
+      for (const item of tabs) {
+        const itemTabs = item.hasAttribute("split-view-group")
+          ? item.tabs
+          : [item];
+        for (const tab of itemTabs.filter(child => gBrowser.isTab(child))) {
+          tab.documentGlobal.gBrowser.pinTab(tab);
+        }
+      }
+    }
+    // A tab from another window is adopted by the native addTabs, which
+    // derives its pin state from the destination index and can undo the pin
+    // above. No caller passes one: adoptFolder adopts first and preserves
+    // pin state, and folder drops reject other windows' tabs.
     super.addTabs(tabs);
     if (
       this.collapsed &&

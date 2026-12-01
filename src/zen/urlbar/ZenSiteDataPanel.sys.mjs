@@ -266,11 +266,11 @@ export class nsZenSiteDataPanel {
     const active = available
       ? lazy.gZenBoostsManager.loadActiveBoostFromStore(domain)
       : null;
-    darken.setAttribute("checked", !!active?.boostEntry.boostData.smartInvert);
-    darken.setAttribute(
-      "aria-pressed",
-      !!active?.boostEntry.boostData.smartInvert
-    );
+    const darkened = !!active?.boostEntry.boostData.smartInvert;
+    // Panel checkboxes show a checkmark whenever the attribute is present,
+    // so "false" must remove it instead of setting the string.
+    darken.toggleAttribute("checked", darkened);
+    darken.setAttribute("aria-pressed", darkened);
 
     const list = this.document.getElementById("zen-site-data-boost-list");
     const section = list.closest(".zen-site-data-section");

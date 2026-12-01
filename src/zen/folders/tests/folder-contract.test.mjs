@@ -71,9 +71,69 @@ test("ordinary grouping creates an unpinned anchor without pinning input tabs", 
     return folder;
   };
   folders.updateFolderIcon = () => {};
-  assert.equal(folders.createFolder([tab, tab, null]), folder);
+  assert.equal(
+    folders.createFolder([tab, tab, null], { pinned: false }),
+    folder
+  );
   assert.deepEqual(calls, [folder]);
   assert.equal(tab.pinned, false);
+});
+
+test("createFolder defaults to upstream: a pinned folder of pinned tabs", () => {
+  const { context, folders } = manager();
+  const calls = [];
+  const tab = { pinned: false, linkedBrowser: {}, hasAttribute: () => false };
+  const empty = { linkedBrowser: {}, setAttribute() {} };
+  const folder = {
+    getAttribute: () => "space",
+    tabs: [empty, tab],
+    addTabs: (tabs, metricsContext, options) => {
+      assert.equal(tabs.length, 2);
+      assert.equal(tabs[1], tab);
+      assert.equal(options.preservePinState, true);
+    },
+    querySelector: () => ({ addEventListener() {} }),
+  };
+  const pins = {
+    querySelector: () => null,
+    appendChild: value => calls.push(value),
+  };
+  context.gZenWorkspaces = {
+    activeWorkspace: "space",
+    workspaceElement: () => ({
+      pinnedTabsContainer: pins,
+      tabsContainer: { querySelector: () => assert.fail("not ordinary") },
+    }),
+  };
+  context.gBrowser = {
+    addTab: (url, options) => {
+      assert.equal(options.pinned, true);
+      return empty;
+    },
+    pinTab: value => {
+      value.pinned = true;
+    },
+    TabStateFlusher: { flush() {} },
+  };
+  context.gZenVerticalTabsManager = { animateItemOpen() {} };
+  context.Services.scriptSecurityManager = { getSystemPrincipal() {} };
+  folders._createFolderNode = options => {
+    assert.equal(options.pinned, true);
+    return folder;
+  };
+  folders.updateFolderIcon = () => {};
+  assert.equal(folders.createFolder([tab]), folder);
+  assert.deepEqual(calls, [folder]);
+  assert.equal(tab.pinned, true, "input tabs are pinned as upstream");
+
+  // An explicit marker keeps each tab's own flag (mixed trees).
+  const mixed = { pinned: false, linkedBrowser: {}, hasAttribute: () => false };
+  folder.tabs = [empty, mixed];
+  folder.addTabs = (tabs, metricsContext, options) => {
+    assert.equal(options.preservePinState, true);
+  };
+  folders.createFolder([mixed], { pinned: true });
+  assert.equal(mixed.pinned, false, "explicit pinned keeps the tab flag");
 });
 
 test("legacy folder pin state defaults to pinned; explicit false survives reconnect", () => {

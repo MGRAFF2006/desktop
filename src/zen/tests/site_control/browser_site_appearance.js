@@ -66,8 +66,10 @@ add_task(
         await openSiteDataPanel();
         const darken = document.getElementById("zen-site-data-darken");
         ok(!darken.disabled, "Light site darkening is available");
+        ok(!darken.hasAttribute("checked"), "No checkmark before darkening");
         EventUtils.synthesizeMouseAtCenter(darken, {});
         await waitForInversion(browser, true);
+        ok(darken.hasAttribute("checked"), "Darkening shows a checkmark");
         const after = await appearancePixels(browser);
         Assert.less(
           after.background[0],

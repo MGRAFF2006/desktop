@@ -42,6 +42,8 @@ support-files = [
 
 ["browser_theme_algorithm.js"]
 
+["browser_theme_text_contrast.js"]
+
 ["browser_unload_all_other_spaces.js"]
 
 ["browser_workspace_bookmarks.js"]
