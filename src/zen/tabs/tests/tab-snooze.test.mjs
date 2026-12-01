@@ -754,3 +754,59 @@ test("a synced tab shown in another window is snoozed with that window's page", 
   );
   same(harness.calls.at(-1), ["removeTabs", 1]);
 });
+
+test("a page told to stay open is neither closed nor snoozed", async () => {
+  const prompts = [];
+  const page = (url, { quiet, stays = false }) => ({
+    ...openTab(),
+    linkedBrowser: {
+      currentURI: { spec: url },
+      isRemoteBrowser: true,
+      frameLoader: {},
+      hasBeforeUnload: quiet !== undefined,
+      async asyncPermitUnload(action) {
+        if (action === "dontUnload") {
+          return { permitUnload: quiet };
+        }
+        prompts.push(url);
+        return { permitUnload: !stays };
+      },
+    },
+  });
+  const plain = page("https://example.com/plain", {});
+  const silent = page("https://example.com/silent", { quiet: true });
+  const leave = page("https://example.com/leave", { quiet: false });
+  const stay = page("https://example.com/stay", { quiet: false, stays: true });
+  const harness = windowHarness();
+  let removed = null;
+  harness.gBrowser.removeTabs = (tabs, options) => {
+    removed = { tabs, options };
+  };
+
+  await harness.snooze.snoozeTabs(
+    [plain, silent, leave, stay],
+    "until-reopened"
+  );
+  same(prompts, ["https://example.com/leave", "https://example.com/stay"]);
+  same(
+    harness.stored.map(item => item.url),
+    [
+      "https://example.com/plain",
+      "https://example.com/silent",
+      "https://example.com/leave",
+    ],
+    "the page that stays is not stored"
+  );
+  assert.deepEqual(removed.tabs, [plain, silent, leave]);
+  assert.equal(
+    removed.options.skipPermitUnload,
+    true,
+    "pages are not asked a second time"
+  );
+
+  const alone = windowHarness();
+  alone.gBrowser.removeTabs = () => assert.fail("nothing to close");
+  await alone.snooze.snoozeTabs([stay], "until-reopened");
+  same(alone.stored, []);
+  same(alone.toasts, [], "no snooze toast when nothing was snoozed");
+});

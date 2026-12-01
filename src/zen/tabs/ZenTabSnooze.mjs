@@ -133,29 +133,41 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       presetId,
       new Date(now)
     );
-    tabs = tabs.filter(tab => this.canSnooze(tab));
-    if (!tabs.length || wakeAt === undefined) {
+    const requested = tabs.filter(tab => this.canSnooze(tab));
+    if (!requested.length || wakeAt === undefined) {
       return;
     }
-    const entries = tabs.map(tab => this.#entryFor(tab, wakeAt, now));
-    for (const tab of tabs) {
+    for (const tab of requested) {
       this.#snoozing.add(tab);
     }
+    let entries;
     try {
+      // A page that asks before closing and is told to stay must neither
+      // close nor be snoozed; ask before anything is saved.
+      tabs = await this.#tabsAllowedToClose(requested);
+      if (!tabs.length) {
+        return;
+      }
+      entries = tabs.map(tab => this.#entryFor(tab, wakeAt, now));
       await lazy.ZenTabSnoozeStore.add(entries);
     } catch (error) {
       console.error("ZenTabSnooze: could not save snoozed tabs", error);
       gZenUIManager.showToast("zen-tab-snooze-failed-toast");
       return;
     } finally {
-      for (const tab of tabs) {
+      for (const tab of requested) {
         this.#snoozing.delete(tab);
       }
     }
     // Snoozed tabs come back through the Library, not "Reopen Closed Tab".
+    // Their beforeunload handlers already ran above.
     gBrowser.removeTabs(
       tabs.filter(tab => tab.isConnected && !tab.closing),
-      { skipSessionStore: true, closeWindowWithLastTab: false }
+      {
+        skipPermitUnload: true,
+        skipSessionStore: true,
+        closeWindowWithLastTab: false,
+      }
     );
     gZenUIManager.showToast(
       wakeAt === null ? "zen-tab-snooze-saved-toast" : "zen-tab-snooze-toast",
@@ -165,6 +177,46 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
           time: wakeAt === null ? "" : this.formatWakeTime(wakeAt, now),
         },
       }
+    );
+  }
+
+  /**
+   * Runs the beforeunload handlers of the tabs' pages the way Tabbrowser's
+   * removeTabs() does: all at once without prompting, then one prompt at a
+   * time for the pages that want to ask.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @returns {Promise<MozTabbrowserTab[]>} The tabs that may close now.
+   */
+  async #tabsAllowedToClose(tabs) {
+    const asking = tabs.filter(tab => {
+      const browser = this.#copyShowingPage(tab).linkedBrowser;
+      return (
+        browser?.isRemoteBrowser &&
+        browser.frameLoader &&
+        browser.hasBeforeUnload
+      );
+    });
+    // A handler that fails counts as a refusal, as in removeTabs().
+    const ask = (tab, action) =>
+      this.#copyShowingPage(tab)
+        .linkedBrowser.asyncPermitUnload(action)
+        .then(
+          result => result.permitUnload,
+          error => {
+            console.error("ZenTabSnooze: beforeunload check failed", error);
+            return false;
+          }
+        );
+    const quiet = await Promise.all(asking.map(tab => ask(tab, "dontUnload")));
+    const refused = new Set();
+    for (const [index, tab] of asking.entries()) {
+      if (!quiet[index] && !(await ask(tab))) {
+        refused.add(tab);
+      }
+    }
+    return tabs.filter(
+      tab => !refused.has(tab) && tab.isConnected && !tab.closing
     );
   }
 
