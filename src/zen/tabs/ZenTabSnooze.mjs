@@ -7,11 +7,16 @@ import { nsZenDOMOperatedFeature } from "chrome://browser/content/zen-components
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
-  ZenTabSnoozeModel: "resource:///modules/zen/ZenTabSnoozeModel.sys.mjs",
   ZenTabSnoozeStore: "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs",
   ContextualIdentityService:
     "resource://gre/modules/ContextualIdentityService.sys.mjs",
 });
+// The model has only named function exports, so use its whole namespace.
+ChromeUtils.defineLazyGetter(lazy, "ZenTabSnoozeModel", () =>
+  ChromeUtils.importESModule(
+    "resource:///modules/zen/ZenTabSnoozeModel.sys.mjs"
+  )
+);
 
 const WOKE_TOAST_TIMEOUT_MS = 5000;
 
