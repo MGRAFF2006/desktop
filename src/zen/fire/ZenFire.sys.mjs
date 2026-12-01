@@ -62,10 +62,31 @@ function labelFireButton(node, burning) {
   );
 }
 
-// Glance closes its tabs after an animation, a page may refuse to unload, and
-// an unload never finishes once its window has closed, so closing or
-// unloading a tab waits at most this long before clearing data anyway.
+// Glance closes its tabs after an animation, so closing a tab waits at most
+// this long before clearing data anyway. Unloading has no such limit: it may
+// wait for the user to answer a "leave page?" prompt.
 const TAB_CLOSE_TIMEOUT_MS = 2000;
+
+/**
+ * Unloads a tab and waits until it is done, or until its window closes:
+ * Firefox's permit-unload promise never settles once its window has closed.
+ * There is no time limit, because the unload may be waiting for the user's
+ * answer to a "leave page?" prompt.
+ *
+ * @param {Window} window
+ * @param {MozTabbrowserTab} tab
+ * @returns {Promise<void>}
+ */
+function unloadTab(window, tab) {
+  return new Promise((resolve, reject) => {
+    const onWindowUnload = () => resolve();
+    window.addEventListener("unload", onWindowUnload, { once: true });
+    window.gBrowser
+      .explicitUnloadTabs([tab])
+      .then(resolve, reject)
+      .finally(() => window.removeEventListener("unload", onWindowUnload));
+  });
+}
 
 // The confirmation names at most this many fireproof sites.
 const MAX_LISTED_SITES = 5;
@@ -653,14 +674,7 @@ class nsZenFire {
           if (window.closed) {
             break;
           }
-          // Firefox's permit-unload promise never settles once its window
-          // has closed, so the wait is bounded like the wait for closing.
-          await Promise.race([
-            window.gBrowser.explicitUnloadTabs([tab]),
-            new Promise(resolve =>
-              lazy.setTimeout(resolve, TAB_CLOSE_TIMEOUT_MS)
-            ),
-          ]);
+          await unloadTab(window, tab);
           // A page can refuse to unload from its beforeunload handler, or
           // the unload can be blocked for the whole window. Its page then
           // stays live while its data is cleared and can write it back.

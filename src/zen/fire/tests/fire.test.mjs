@@ -289,9 +289,26 @@ function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
 }
 
 function browserWindow(tabs, { isPrivate = false } = {}) {
+  const unloadListeners = new Set();
   const window = {
     closed: false,
     private: isPrivate,
+    addEventListener(type, listener) {
+      if (type === "unload") {
+        unloadListeners.add(listener);
+      }
+    },
+    removeEventListener(type, listener) {
+      unloadListeners.delete(listener);
+    },
+    // Closes the window: its unload listeners run.
+    close() {
+      window.closed = true;
+      for (const listener of [...unloadListeners]) {
+        listener();
+      }
+      unloadListeners.clear();
+    },
     removed: [],
     unloaded: [],
     toasts: [],
@@ -752,13 +769,16 @@ test("a window closed while its tab is closing doesn't hang the burn", async () 
   assert.equal(env.fireWidget.disabled, false, "the Fire button is enabled");
 });
 
-test("an unload that never settles doesn't hang the burn", async () => {
+test("an unload whose window closes doesn't hang the burn", async () => {
   resetEnv();
   const window = browserWindow([
     makeTab("https://chat.com/", { pinned: true }),
   ]);
   // Firefox's permit-unload promise never settles once its window closed.
-  window.gBrowser.explicitUnloadTabs = () => new Promise(() => {});
+  window.gBrowser.explicitUnloadTabs = () => {
+    setTimeout(() => window.close(), 20);
+    return new Promise(() => {});
+  };
   env.windows = [window];
 
   const result = await Promise.race([
@@ -767,8 +787,28 @@ test("an unload that never settles doesn't hang the burn", async () => {
   ]);
 
   assert.notEqual(result, "hung", "the burn finishes");
-  assert.ok(result.failures.includes("tabs"), "the stuck tab is reported");
   assert.equal(ZenFire.isBurning, false);
+});
+
+test("a burn waits for a slow answer to a leave-page prompt", async () => {
+  resetEnv();
+  const pinned = makeTab("https://chat.com/", { pinned: true });
+  const window = browserWindow([pinned]);
+  // The user takes a while to answer "Leave page?", then leaves.
+  window.gBrowser.explicitUnloadTabs = list =>
+    new Promise(resolve =>
+      setTimeout(() => {
+        list.forEach(tab => tab.setAttribute("pending"));
+        resolve();
+      }, 50)
+    );
+  env.windows = [window];
+
+  const result = await ZenFire.burn();
+
+  assert.ok(pinned.hasAttribute("pending"), "the tab is unloaded");
+  assert.equal(result.unloadedTabs, 1);
+  assert.deepEqual(result.failures, [], "a complete burn");
 });
 
 test("a window closed during the burn is skipped", async () => {
