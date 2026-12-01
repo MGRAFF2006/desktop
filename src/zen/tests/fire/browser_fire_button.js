@@ -355,3 +355,61 @@ add_task(async function test_fire_button_is_a_customizable_widget() {
     "It starts in the Customize palette, not on a toolbar"
   );
 });
+
+add_task(async function test_placed_fire_button_says_it_is_burning() {
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  try {
+    const button = document.getElementById("zen-fire-button");
+    ok(button, "The Fire button is on the toolbar");
+    is(document.l10n.getAttributes(button).id, "zen-fire-button");
+
+    const burning = ZenFire.burn();
+    ok(button.hasAttribute("disabled"), "The button is disabled");
+    is(
+      document.l10n.getAttributes(button).id,
+      "zen-fire-button-burning",
+      "Its label and tooltip say a burn is running"
+    );
+    await burning;
+
+    ok(!button.hasAttribute("disabled"), "The button is enabled again");
+    is(
+      document.l10n.getAttributes(button).id,
+      "zen-fire-button",
+      "Its label and tooltip are back"
+    );
+  } finally {
+    CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  }
+});
+
+// Keep this task last: on a build where the burn hangs, the burning state
+// never clears and every later burn would be refused.
+add_task(async function test_closing_a_window_mid_burn_doesnt_hang_the_burn() {
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  await BrowserTestUtils.openNewForegroundTab(
+    win.gBrowser,
+    BURNED_PAGE + "?slow"
+  );
+  // Stand in for a tab that closes only after an animation, as Glance tabs
+  // do: asked to close, it stays open for now.
+  let askedToClose;
+  const closeRequested = new Promise(resolve => (askedToClose = resolve));
+  win.gBrowser.removeTabs = () => askedToClose();
+
+  const burn = ZenFire.burn();
+  await closeRequested;
+  // The window closes while the burn waits for its tab.
+  await BrowserTestUtils.closeWindow(win);
+
+  const settled = await Promise.race([
+    burn.then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+  ]);
+  ok(settled, "The burn finishes although its window closed");
+  ok(!ZenFire.isBurning, "No burn is running any more");
+  ok(
+    !CustomizableUI.getWidget("zen-fire-button").disabled,
+    "The Fire button is enabled again"
+  );
+});
