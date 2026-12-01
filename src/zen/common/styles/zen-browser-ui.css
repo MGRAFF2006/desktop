@@ -587,16 +587,17 @@ body,
       background: #121416 !important;
     }
 
-    /* The URL bar background is a .urlbar-background element, which the
-     * omnibox styles with !important rules of their own (collapsed, open,
-     * focused); these selectors outweigh them. */
-    :root #urlbar .urlbar-background,
-    :root #urlbar[breakout-extend] .urlbar-background {
+    /* The URL bar background is a .urlbar-background element. Zen's omnibox
+     * rules style it with ids and !important, and set [suppress-focus-border]
+     * while the bar is open; the #main-window prefix outweighs them. When
+     * collapsed the bar keeps Zen's fill, --zen-toolbar-element-bg (#1e2124
+     * under the preset), so it stays visible on the #121416 sidebar. */
+    #main-window #urlbar[breakout-extend] .urlbar-background {
       background-color: #121416 !important;
       border-radius: 0 !important;
     }
 
-    :root #urlbar[focused]:not([suppress-focus-border]) .urlbar-background {
+    #main-window #urlbar[focused] .urlbar-background {
       outline: 1px solid #efa34f !important;
       outline-offset: -1px !important;
     }

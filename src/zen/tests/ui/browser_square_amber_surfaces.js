@@ -267,7 +267,8 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
   if (matchMedia("(forced-colors: active)").matches) {
     return;
   }
-  const kField = "rgb(18, 20, 22)"; // #121416
+  const kCollapsed = "rgb(30, 33, 36)"; // #1e2124, visible on the sidebar
+  const kOpen = "rgb(18, 20, 22)"; // #121416
   const kAmber = "rgb(239, 163, 79)"; // #efa34f
   const background = gURLBar.querySelector(".urlbar-background");
   const hasAmberOutline = style =>
@@ -275,6 +276,12 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
     style.outlineWidth === "1px" &&
     style.outlineColor === kAmber;
 
+  // Keep the pointer off the URL bar: hovering it changes its fill.
+  await EventUtils.promiseNativeMouseEvent({
+    type: "mousemove",
+    target: gBrowser.selectedBrowser,
+    atCenter: true,
+  });
   await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", true]] });
   for (const [name, pref] of [
     ["dark", 0],
@@ -291,8 +298,8 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
     let style = getComputedStyle(background);
     is(
       style.backgroundColor,
-      kField,
-      `${name} window: the URL bar paints the preset field colour`
+      kCollapsed,
+      `${name} window: the collapsed URL bar paints the preset surface`
     );
     ok(!hasAmberOutline(style), `${name} window: no outline while unfocused`);
 
@@ -316,7 +323,7 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
     style = getComputedStyle(background);
     is(
       style.backgroundColor,
-      kField,
+      kOpen,
       `${name} window: the open URL bar paints the preset field colour`
     );
     ok(
