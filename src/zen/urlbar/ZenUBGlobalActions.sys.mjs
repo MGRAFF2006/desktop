@@ -28,6 +28,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore:
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
+  ZenFire: "resource:///modules/zen/ZenFire.sys.mjs",
 });
 
 function isNotEmptyTab(window) {
@@ -192,6 +193,31 @@ const globalActionsTemplate = [
         return;
       }
       gZenBoostsManager.openBoostWindow(window, boost, uri);
+    },
+  },
+  {
+    l10nId: "zen-action-burn-browsing-data",
+    command: window => lazy.ZenFire.confirmAndBurn(window),
+    icon: "chrome://browser/skin/zen-icons/forget.svg",
+  },
+  {
+    l10nId: "zen-action-mark-site-fireproof",
+    command: window =>
+      lazy.ZenFire.setFireproof(lazy.ZenFire.fireproofableSite(window), true),
+    icon: "chrome://browser/skin/zen-icons/cookies-fill.svg",
+    isAvailable: window => {
+      const site = lazy.ZenFire.fireproofableSite(window);
+      return !!site && !lazy.ZenFire.isFireproof(site);
+    },
+  },
+  {
+    l10nId: "zen-action-remove-site-fireproof",
+    command: window =>
+      lazy.ZenFire.setFireproof(lazy.ZenFire.fireproofableSite(window), false),
+    icon: "chrome://browser/skin/zen-icons/cookies-fill.svg",
+    isAvailable: window => {
+      const site = lazy.ZenFire.fireproofableSite(window);
+      return !!site && lazy.ZenFire.isFireproof(site);
     },
   },
   {

@@ -1,0 +1,163 @@
+/* Any copyright is dedicated to the Public Domain.
+   https://creativecommons.org/publicdomain/zero/1.0/ */
+
+"use strict";
+
+const { ZenFire, FIREPROOF_PERMISSION } = ChromeUtils.importESModule(
+  "resource:///modules/zen/ZenFire.sys.mjs"
+);
+const { globalActions } = ChromeUtils.importESModule(
+  "resource:///modules/ZenUBGlobalActions.sys.mjs"
+);
+
+const FIREPROOF_PAGE = "https://example.com/";
+const BURNED_PAGE = "https://example.org/";
+
+async function storeLogin(browser, name) {
+  await SpecialPowers.spawn(browser, [name], login => {
+    content.document.cookie = `${login}=1; max-age=3600; path=/`;
+    content.localStorage.setItem(login, "1");
+  });
+}
+
+async function storedLogin(browser, name) {
+  return SpecialPowers.spawn(browser, [name], login =>
+    content.localStorage.getItem(login)
+  );
+}
+
+function cookieNames(host, originAttributes = {}) {
+  return Services.cookies
+    .getCookiesFromHost(host, originAttributes)
+    .map(cookie => cookie.name);
+}
+
+add_setup(async function () {
+  registerCleanupFunction(() => {
+    Services.perms.removeByType(FIREPROOF_PERMISSION);
+    Services.cookies.removeAll();
+  });
+});
+
+add_task(async function test_burn_keeps_fireproof_logins() {
+  const fireproofTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    FIREPROOF_PAGE
+  );
+  await storeLogin(fireproofTab.linkedBrowser, "fireproof_login");
+  const burnedTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    BURNED_PAGE
+  );
+  await storeLogin(burnedTab.linkedBrowser, "burned_login");
+  ZenFire.setFireproof(
+    ZenFire.siteForURI(fireproofTab.linkedBrowser.currentURI),
+    true
+  );
+
+  const privateWindow = await BrowserTestUtils.openNewBrowserWindow({
+    private: true,
+  });
+  const privateTab = await BrowserTestUtils.openNewForegroundTab(
+    privateWindow.gBrowser,
+    BURNED_PAGE
+  );
+  await storeLogin(privateTab.linkedBrowser, "private_login");
+
+  const result = await ZenFire.burn();
+
+  Assert.deepEqual(
+    cookieNames("example.com"),
+    ["fireproof_login"],
+    "The fireproof site keeps its cookie"
+  );
+  Assert.deepEqual(
+    cookieNames("example.org"),
+    [],
+    "The other site's cookie is burned"
+  );
+  Assert.deepEqual(
+    cookieNames("example.org", { privateBrowsingId: 1 }),
+    ["private_login"],
+    "Private browsing cookies are untouched"
+  );
+  ok(result.clearedSites.includes("example.org"), "example.org was cleared");
+  ok(!result.clearedSites.includes("example.com"), "example.com was kept");
+  ok(ZenFire.isFireproof("example.com"), "The fireproof mark survives");
+
+  await TestUtils.waitForCondition(
+    () => !burnedTab.isConnected,
+    "The burned site's tab closes"
+  );
+  ok(fireproofTab.isConnected, "The fireproof site's tab stays open");
+  ok(privateTab.isConnected, "The private window's tab stays open");
+  is(
+    await storedLogin(fireproofTab.linkedBrowser, "fireproof_login"),
+    "1",
+    "The fireproof site keeps its site storage"
+  );
+
+  await BrowserTestUtils.closeWindow(privateWindow);
+  await BrowserTestUtils.withNewTab(BURNED_PAGE, async browser => {
+    is(
+      await storedLogin(browser, "burned_login"),
+      null,
+      "The burned site's storage is gone"
+    );
+  });
+  BrowserTestUtils.removeTab(fireproofTab);
+  Services.perms.removeByType(FIREPROOF_PERMISSION);
+});
+
+add_task(async function test_burn_unloads_pinned_tabs_of_burned_sites() {
+  const pinnedTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    BURNED_PAGE
+  );
+  gBrowser.pinTab(pinnedTab);
+  // Burning unloads the selected tab too, so select another one first.
+  const otherTab = await BrowserTestUtils.openNewForegroundTab(
+    gBrowser,
+    "about:robots"
+  );
+
+  await ZenFire.burn();
+
+  ok(pinnedTab.isConnected, "The pinned tab stays");
+  ok(pinnedTab.hasAttribute("pending"), "The pinned tab is unloaded");
+  ok(otherTab.isConnected, "Tabs without a website stay");
+
+  BrowserTestUtils.removeTab(otherTab);
+  BrowserTestUtils.removeTab(pinnedTab);
+});
+
+add_task(async function test_command_palette_marks_the_current_site() {
+  const action = id => globalActions.find(a => a.l10nId === id);
+  const mark = action("zen-action-mark-site-fireproof");
+  const unmark = action("zen-action-remove-site-fireproof");
+  ok(action("zen-action-burn-browsing-data"), "The burn action is listed");
+
+  await BrowserTestUtils.withNewTab(FIREPROOF_PAGE, async () => {
+    ok(mark.isAvailable(window), "A website can be marked");
+    ok(!unmark.isAvailable(window), "It isn't fireproof yet");
+    mark.command(window);
+    ok(ZenFire.isFireproof("example.com"), "The site is now fireproof");
+    ok(unmark.isAvailable(window), "The mark can be removed again");
+    unmark.command(window);
+    ok(!ZenFire.isFireproof("example.com"), "The mark is removed");
+  });
+
+  await BrowserTestUtils.withNewTab("about:robots", async () => {
+    ok(!mark.isAvailable(window), "Pages without a site can't be marked");
+  });
+});
+
+add_task(async function test_fire_button_is_a_customizable_widget() {
+  const widget = CustomizableUI.getWidget("zen-fire-button");
+  ok(widget, "The Fire button can be added from Customize");
+  is(
+    CustomizableUI.getPlacementOfWidget("zen-fire-button"),
+    null,
+    "It starts in the Customize palette, not on a toolbar"
+  );
+});

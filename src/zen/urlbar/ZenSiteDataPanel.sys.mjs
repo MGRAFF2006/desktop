@@ -15,6 +15,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   FeatureCallout: "resource:///modules/asrouter/FeatureCallout.sys.mjs",
   gZenBoostsManager: "resource:///modules/zen/boosts/ZenBoostsManager.sys.mjs",
+  ZenFire: "resource:///modules/zen/ZenFire.sys.mjs",
 });
 
 export class nsZenSiteDataPanel {
@@ -88,6 +89,7 @@ export class nsZenSiteDataPanel {
       "zen-site-data-header-boost",
       "zen-site-data-darken",
       "zen-site-data-custom-css",
+      "zen-site-data-fireproof",
       "zen-site-data-header-bookmark",
       "zen-site-data-security-info",
       "zen-site-data-actions",
@@ -238,6 +240,7 @@ export class nsZenSiteDataPanel {
   #preparePanel() {
     this.#resetSiteOptionsList();
     this.#setSiteBoost();
+    this.#setSiteFireproof();
     this.#setSitePermissions();
     this.#setSiteSecurityInfo();
     this.#setSiteHeader();
@@ -304,6 +307,25 @@ export class nsZenSiteDataPanel {
       });
     }
     section.hidden = validBoostCount === 0;
+  }
+
+  #setSiteFireproof() {
+    const site = lazy.ZenFire.fireproofableSite(this.window);
+    this.document.getElementById("zen-site-fireproof").hidden = !site;
+    if (!site) {
+      return;
+    }
+    const fireproof = lazy.ZenFire.isFireproof(site);
+    const toggle = this.document.getElementById("zen-site-data-fireproof");
+    toggle.setAttribute("checked", fireproof);
+    toggle.setAttribute("aria-pressed", fireproof);
+    this.document.l10n.setAttributes(
+      this.document.getElementById("zen-site-fireproof-description"),
+      fireproof
+        ? "zen-site-fireproof-description-on"
+        : "zen-site-fireproof-description-off",
+      { site }
+    );
   }
 
   #updateSiteBoost() {
@@ -778,6 +800,15 @@ export class nsZenSiteDataPanel {
           { code: true }
         );
         this.unifiedPanel.hidePopup();
+        break;
+      }
+      case "zen-site-data-fireproof": {
+        const site = lazy.ZenFire.fireproofableSite(this.window);
+        if (!site) {
+          break;
+        }
+        lazy.ZenFire.setFireproof(site, !lazy.ZenFire.isFireproof(site));
+        this.#setSiteFireproof();
         break;
       }
       case "zen-site-data-header-boost": {

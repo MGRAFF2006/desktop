@@ -177,3 +177,53 @@ zen-media-gain-reset =
     .label = Reset
     .tooltiptext = Restore 100% media volume in all tabs
 zen-media-gain-help = Audio and video playback only; excludes Web Audio and calls. Saved for this browser. Boosting can distort loud audio.
+
+## Fire button: burns browsing data, except for fireproof sites.
+## $site (String) - A site such as "example.com"
+
+zen-fire-button =
+    .label = Burn Data
+    .tooltiptext = Burn browsing data, except for fireproof sites
+zen-fire-confirm-title = Burn browsing data?
+zen-fire-confirm-accept = Burn Data
+# $closeCount (Number) - Tabs that will close
+# $unloadCount (Number) - Pinned tabs and Essentials that will be unloaded
+# $fireproofCount (Number) - Fireproof sites
+# $fireproofSites (String) - The fireproof sites, as a list
+zen-fire-confirm-message =
+    For every site that isn’t fireproof, this clears:
+    • Cookies and site data, so you’ll be signed out
+    • Browsing history and recently closed tabs
+    • { $closeCount ->
+        [0] No open tabs need to close
+        [one] 1 open tab, which closes without saving changes
+       *[other] { $closeCount } open tabs, which close without saving changes
+    }
+    • { $unloadCount ->
+        [0] No pinned tabs or Essentials need to unload
+        [one] The page in 1 pinned tab or Essential; the tab stays, unloaded
+       *[other] The pages in { $unloadCount } pinned tabs and Essentials; the tabs stay, unloaded
+    }
+    Cached files are cleared for every site.
+
+    Kept:
+    • { $fireproofCount ->
+        [0] Fireproof sites: none yet. Mark a site fireproof in its site panel.
+       *[other] Fireproof sites, with their logins and history: { $fireproofSites }
+    }
+    • Passwords, bookmarks, downloads, form history, site permissions and Firefox Sync
+    • Everything in private windows
+
+    This can’t be undone.
+# $siteCount (Number) - Sites whose data was cleared
+zen-fire-burned-toast =
+    { $siteCount ->
+        [one] Burned data of 1 site
+       *[other] Burned data of { $siteCount } sites
+    }
+zen-fire-burned-partly-toast = Some data couldn’t be burned. The Browser Console lists the sites.
+zen-site-fireproof = Fire button
+zen-site-fireproof-toggle =
+    .label = Fireproof this site
+zen-site-fireproof-description-off = Burning data signs you out of { $site }.
+zen-site-fireproof-description-on = Burning data keeps you signed in to { $site }. Its cookies and site data stay.

@@ -92,6 +92,16 @@
         <description id="zen-site-appearance-private"
                      data-l10n-id="zen-site-appearance-private" hidden="true" />
       </vbox>
+      <vbox id="zen-site-fireproof" class="zen-site-data-section" hidden="true">
+        <hbox class="zen-site-data-section-header">
+          <label data-l10n-id="zen-site-fireproof" flex="1" />
+        </hbox>
+        <toolbarbutton id="zen-site-data-fireproof"
+                       class="subviewbutton"
+                       data-l10n-id="zen-site-fireproof-toggle"
+                       type="checkbox" autocheck="false" closemenu="none" />
+        <description id="zen-site-fireproof-description" />
+      </vbox>
       <vbox class="zen-site-data-section">
         <hbox class="zen-site-data-section-header">
           <label data-l10n-id="zen-site-data-boosts" flex="1" />

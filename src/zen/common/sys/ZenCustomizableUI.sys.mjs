@@ -9,6 +9,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ZenKeyboardShortcuts:
     "resource:///modules/zen/kbs/ZenKeyboardShortcuts.sys.mjs",
   ZenLibraryWidget: "moz-src:///zen/library/ZenLibraryWidget.sys.mjs",
+  ZenFireWidget: "resource:///modules/zen/ZenFire.sys.mjs",
 });
 
 const kCollapseSidebarWidth = 60;
@@ -29,6 +30,7 @@ export const ZenCustomizableUI = new (class {
 
   startup(CustomizableUIInternal) {
     CustomizableUIInternal.createBuiltinWidget(lazy.ZenLibraryWidget);
+    CustomizableUIInternal.createBuiltinWidget(lazy.ZenFireWidget);
     CustomizableUIInternal.registerArea(
       "zen-sidebar-top-buttons",
       {
