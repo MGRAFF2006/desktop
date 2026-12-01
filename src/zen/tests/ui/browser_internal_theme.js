@@ -72,7 +72,10 @@ add_task(async function test_open_pages_follow_theme_changes_and_navigation() {
             false,
             "https://example.com/"
           );
-          BrowserTestUtils.loadURIString(second, "https://example.com/");
+          BrowserTestUtils.loadURIString({
+            browser: second,
+            uriString: "https://example.com/",
+          });
           await loaded;
           await SpecialPowers.spawn(second, [], () => {
             Assert.equal(
