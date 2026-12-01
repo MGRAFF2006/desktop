@@ -3,9 +3,8 @@
 
 "use strict";
 
-const { contrastRatio } = ChromeUtils.importESModule(
-  "resource:///modules/zen/ZenThemeContrast.mjs"
-);
+const { composite, contrastRatio, defaultSelectionOverlay } =
+  ChromeUtils.importESModule("resource:///modules/zen/ZenThemeContrast.mjs");
 
 // Very light, very dark and saturated mid-tone themes at full intensity,
 // where the painted colour is closest to the picked one.
@@ -69,29 +68,34 @@ add_task(async function test_SidebarTextReachesAAOnEveryScheme() {
         const backgrounds = picker.toolbarTextBackgrounds(
           workspace.theme.gradientColors
         );
-        const [secondary, secondaryAlpha] = rgba(
-          rendered.paletteStyles["--toolbox-textcolor-secondary"]
+        const share = parseFloat(
+          rendered.paletteStyles["--toolbox-textcolor-secondary-opacity"]
         );
-        Assert.deepEqual(secondary, text, `${name}: secondary is the same hue`);
-        Assert.lessOrEqual(
-          secondaryAlpha,
-          alpha,
-          `${name}: secondary is dimmer`
-        );
+        Assert.lessOrEqual(share, 1, `${name}: secondary is not stronger`);
+        const secondaryAlpha = alpha * share;
+        // The selected tab: the default lightening, or black shading.
         const shade = rendered.paletteStyles["--zen-selected-tab-surface"];
-        const shadeAlpha = shade === "initial" ? 0 : rgba(shade)[1];
+        const [primary] = rgba(rendered.paletteStyles["--zen-primary-color"]);
+        const overlay = defaultSelectionOverlay(primary, rendered.isDarkMode);
+        const selected = background =>
+          shade === "initial"
+            ? composite(overlay.rgb, overlay.alpha, background)
+            : composite([0, 0, 0], rgba(shade)[1], background);
         for (const background of backgrounds) {
-          const shaded = background.map(c => c * (1 - shadeAlpha));
-          for (const [label, color, a, surface] of [
-            ["text", text, alpha, background],
-            ["secondary text", secondary, secondaryAlpha, background],
-            ["text on a shaded selected tab", text, alpha, shaded],
+          for (const [label, a, surface] of [
+            ["text", alpha, background],
+            ["secondary text", secondaryAlpha, background],
+            ["text on the selected tab", alpha, selected(background)],
+            [
+              "secondary text on the selected tab",
+              secondaryAlpha,
+              selected(background),
+            ],
           ]) {
-            const painted = color.map((c, i) => c * a + surface[i] * (1 - a));
             Assert.greaterOrEqual(
-              contrastRatio(painted, surface),
+              contrastRatio(composite(text, a, surface), surface),
               4.5,
-              `${name} (scheme ${scheme}): ${label} ${color}/${a} on ${surface}`
+              `${name} (scheme ${scheme}): ${label} ${text}/${a} on ${surface}`
             );
           }
         }

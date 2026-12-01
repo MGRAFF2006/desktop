@@ -512,6 +512,9 @@ body,
       --zen-themed-toolbar-bg-transparent: #1e2124 !important;
       --zen-toolbar-element-bg: #1e2124 !important;
       --toolbox-textcolor: #eee6d8 !important;
+      /* 75% keeps secondary text at AA on the selected tab too. */
+      --toolbox-textcolor-secondary-opacity: 0.75 !important;
+      --zen-selected-tab-surface: initial !important;
       --toolbar-color: #eee6d8 !important;
       --toolbar-color-scheme: dark !important;
       --toolbar-field-color: #eee6d8 !important;
@@ -533,6 +536,9 @@ body,
     zen-workspace {
       --zen-primary-color: #efa34f !important;
       --toolbox-textcolor: #eee6d8 !important;
+      /* The preset's own secondary text and selected tab, not the space's. */
+      --toolbox-textcolor-secondary-opacity: 0.75 !important;
+      --zen-selected-tab-surface: initial !important;
     }
 
     #zen-browser-background,

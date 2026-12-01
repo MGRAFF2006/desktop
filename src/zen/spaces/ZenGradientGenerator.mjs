@@ -1884,9 +1884,16 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
       ...selection.surfaces,
     ]);
     const [r, g, b] = rgb;
+    // Secondary text is derived in CSS from whatever --toolbox-textcolor ends
+    // up as (presets and private windows override it), at this share of it.
+    // Rounded up so the share never drops below what AA needs.
+    const secondaryShare = Math.min(
+      1,
+      Math.ceil((secondaryOpacity / opacity) * 10000) / 10000
+    );
     return {
       "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${opacity})`,
-      "--toolbox-textcolor-secondary": `rgba(${r}, ${g}, ${b}, ${secondaryOpacity})`,
+      "--toolbox-textcolor-secondary-opacity": `${secondaryShare}`,
       // `initial` leaves the CSS default surface in place.
       "--zen-selected-tab-surface":
         selection.shade === null
