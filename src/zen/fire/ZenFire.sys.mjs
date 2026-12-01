@@ -273,14 +273,24 @@ class nsZenFire {
       const widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
       if (widget) {
         widget.disabled = burning;
-        for (const instance of widget.instances) {
-          if (instance.node) {
-            labelFireButton(instance.node, burning);
-          }
-        }
       }
     } catch (error) {
       console.error("ZenFire: could not update the Fire button", error);
+    }
+    // CustomizableUI lists no instances while the button sits in the
+    // Customize palette, and a button can move there or back mid-burn, so
+    // every window's button is relabelled wherever it is.
+    for (const window of Services.wm.getEnumerator("navigator:browser")) {
+      try {
+        const node =
+          window.document.getElementById(FIRE_BUTTON_ID) ||
+          window.gNavToolbox?.palette?.querySelector(`#${FIRE_BUTTON_ID}`);
+        if (node) {
+          labelFireButton(node, burning);
+        }
+      } catch (error) {
+        console.error("ZenFire: could not relabel a Fire button", error);
+      }
     }
   }
 

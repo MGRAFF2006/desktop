@@ -324,6 +324,18 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
           ids.map(id => (typeof id === "string" ? id : JSON.stringify(id))),
         formatValue: async (id, args) => `${args.count} more`,
       },
+      // A Fire button on a toolbar of this window, if any.
+      getElementById: id =>
+        id === "zen-fire-button" ? (window.toolbarButton ?? null) : null,
+    },
+    gNavToolbox: {
+      // The Customize palette keeps unplaced buttons outside the document.
+      palette: {
+        querySelector: selector =>
+          selector === "#zen-fire-button"
+            ? (window.paletteButton ?? null)
+            : null,
+      },
     },
     gZenUIManager: {
       showToast: (id, options) => window.toasts.push({ id, options }),
@@ -773,7 +785,6 @@ test("a window closed during the burn is skipped", async () => {
 test("the Fire button says a burn is running", async () => {
   resetEnv();
   const placed = buttonNode();
-  env.fireWidget.instances = [{ node: placed }];
   let duringBurn = null;
   env.onCloseTabs = () => {
     // A window opened during the burn builds its button now.
@@ -781,7 +792,9 @@ test("the Fire button says a burn is running", async () => {
     ZenFireWidget.onCreated(built);
     duringBurn = { placed: placed.l10nId, built: built.l10nId };
   };
-  env.windows = [browserWindow([makeTab("https://news.com/")])];
+  const window = browserWindow([makeTab("https://news.com/")]);
+  window.toolbarButton = placed;
+  env.windows = [window];
 
   await ZenFire.burn();
 
@@ -793,6 +806,44 @@ test("the Fire button says a burn is running", async () => {
   const idle = buttonNode();
   ZenFireWidget.onCreated(idle);
   assert.equal(idle.l10nId, "zen-fire-button");
+});
+
+test("Fire buttons get their label back wherever they are", async () => {
+  resetEnv();
+  // CustomizableUI lists no instances for a widget in the palette.
+  env.fireWidget.instances = [];
+  const inPalette = buttonNode();
+  const onToolbar = buttonNode();
+  const first = browserWindow([]);
+  first.paletteButton = inPalette;
+  const second = browserWindow([]);
+  second.toolbarButton = onToolbar;
+  // A broken node doesn't keep the others from being relabelled.
+  const third = browserWindow([]);
+  third.toolbarButton = {
+    ownerDocument: {
+      l10n: {
+        setAttributes() {
+          throw new Error("no l10n");
+        },
+      },
+    },
+  };
+  env.windows = [third, first, second];
+  let duringBurn = null;
+  env.onCloseTabs = () => (duringBurn = [inPalette.l10nId, onToolbar.l10nId]);
+  first.gBrowser.tabs.push(makeTab("https://news.com/"));
+
+  await ZenFire.burn();
+
+  assert.deepEqual(duringBurn, [
+    "zen-fire-button-burning",
+    "zen-fire-button-burning",
+  ]);
+  assert.deepEqual(
+    [inPalette.l10nId, onToolbar.l10nId],
+    ["zen-fire-button", "zen-fire-button"]
+  );
 });
 
 test("the Fire button is disabled while a burn runs", async () => {
