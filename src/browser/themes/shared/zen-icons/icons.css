@@ -259,7 +259,8 @@
   list-style-image: url("spell-check.svg") !important;
 }
 
-#panic-button {
+#panic-button,
+#zen-fire-button {
   list-style-image: url("forget.svg") !important;
 }
 
