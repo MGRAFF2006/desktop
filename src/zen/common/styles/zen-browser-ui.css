@@ -496,6 +496,16 @@ body,
     border-radius: 0 !important;
   }
 
+  /* Toasts and Library cards set their own radii, with ids and !important. */
+  #main-window :is(
+    #zen-toast-container .zen-toast,
+    #zen-toast-container .zen-toast :is(button, label span),
+    .zen-library-space,
+    .zen-library-space > .zen-library-space-background
+  ) {
+    border-radius: 0 !important;
+  }
+
   /* Vertical tab and Glance rules use local radii and high-specificity
    * !important declarations, independent of the root geometry tokens. */
   :root #tabbrowser-tabs .tabbrowser-tab :is(.tab-background, .tab-stack, .tab-content) {
@@ -567,6 +577,9 @@ body,
       --zen-main-browser-background-toolbar: #1e2124 !important;
       --zen-primary-color: #efa34f !important;
       --toolbox-textcolor: #eee6d8 !important;
+      /* As in the sidebar: the preset's secondary text and selected tab. */
+      --toolbox-textcolor-secondary-opacity: 0.75 !important;
+      --zen-selected-tab-surface: initial !important;
 
       & .zen-browser-grain {
         display: none !important;
@@ -578,7 +591,6 @@ body,
     #zen-toast-container .zen-toast {
       background: #1e2124 !important;
       color: #eee6d8 !important;
-      border-radius: 0 !important;
       outline: 1px solid #efa34f !important;
       outline-offset: -1px;
     }
@@ -591,7 +603,12 @@ body,
      * rules style it with ids and !important, and set [suppress-focus-border]
      * while the bar is open; the #main-window prefix outweighs them. When
      * collapsed the bar keeps Zen's fill, --zen-toolbar-element-bg (#1e2124
-     * under the preset), so it stays visible on the #121416 sidebar. */
+     * under the preset). That matches the compact sidebar, so the collapsed
+     * bar also gets a 1px edge: 3:1 on #1e2124 and on #121416. */
+    #main-window #urlbar:not([breakout-extend]) .urlbar-background {
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, #eee6d8 40%, transparent) !important;
+    }
+
     #main-window #urlbar[breakout-extend] .urlbar-background {
       background-color: #121416 !important;
       border-radius: 0 !important;
