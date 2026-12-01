@@ -12,6 +12,8 @@ support-files = [
 
 ["browser_folder_collapse_all.js"]
 
+["browser_folder_context_menu_pin_state.js"]
+
 ["browser_folder_create.js"]
 
 ["browser_folder_density.js"]
