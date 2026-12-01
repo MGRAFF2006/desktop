@@ -31,10 +31,13 @@ PromiseTestUtils.allowMatchingRejectionsGlobally(/menu-bookmark-tab/);
 const NORMAL_TABS_PREF = "zen.spaces-sync.normal-tabs";
 
 /**
- * Runs a full session save (which collects the sidebar data) and returns
- * fresh sync projections built from it.
+ * Flushes every tab's pending session state, runs a full session save (which
+ * collects the sidebar data) and returns fresh sync projections built from it.
+ * Without the flush, a navigation that just finished may not have reached
+ * SessionStore yet, so the projection would still describe the previous page.
  */
 async function collectProjections() {
+  await TabStateFlusher.flushWindow(window);
   await SessionSaver.run();
   ZenSpacesSyncModel.invalidate();
   return ZenSpacesSyncModel.projections();
