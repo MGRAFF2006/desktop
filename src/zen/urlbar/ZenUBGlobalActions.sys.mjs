@@ -140,6 +140,35 @@ const globalActionsTemplate = [
     },
   },
   {
+    l10nId: "zen-action-snooze-tab",
+    command: window =>
+      window.gZenTabSnooze.snoozeTabs(
+        [window.gBrowser.selectedTab],
+        "tomorrow"
+      ),
+    icon: "chrome://browser/skin/zen-icons/moon-stars.svg",
+    isAvailable: window =>
+      !!window.gZenTabSnooze?.canSnooze(window.gBrowser.selectedTab),
+  },
+  {
+    l10nId: "zen-action-save-tab-for-later",
+    command: window =>
+      window.gZenTabSnooze.snoozeTabs(
+        [window.gBrowser.selectedTab],
+        "until-reopened"
+      ),
+    icon: "chrome://browser/skin/zen-icons/save.svg",
+    isAvailable: window =>
+      !!window.gZenTabSnooze?.canSnooze(window.gBrowser.selectedTab),
+  },
+  {
+    l10nId: "zen-action-show-snoozed-tabs",
+    command: window => window.gZenTabSnooze.showSnoozedTabs(),
+    icon: "chrome://browser/skin/zen-icons/moon-stars.svg",
+    isAvailable: window =>
+      lazy.libraryEnabled && !window.gZenWorkspaces.privateWindowOrDisabled,
+  },
+  {
     l10nId: "zen-action-open-space-routing",
     command: "cmd_zenOpenSpaceRoutingSettings",
     icon: "chrome://browser/skin/zen-icons/selectable/airplane.svg",

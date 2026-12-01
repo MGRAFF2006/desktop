@@ -1,0 +1,242 @@
+/* Any copyright is dedicated to the Public Domain.
+   https://creativecommons.org/publicdomain/zero/1.0/ */
+
+"use strict";
+
+const { ZenTabSnoozeStore } = ChromeUtils.importESModule(
+  "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs"
+);
+
+const Library = customElements.get("zen-library");
+const PAGE = "https://example.com/browser/";
+
+async function forgetAllSnoozedTabs() {
+  const entries = await ZenTabSnoozeStore.getEntries();
+  await ZenTabSnoozeStore.remove(entries.map(entry => entry.id));
+}
+
+registerCleanupFunction(forgetAllSnoozedTabs);
+
+async function openPage(url = PAGE) {
+  const tab = BrowserTestUtils.addTab(gBrowser, url);
+  await BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, url);
+  return tab;
+}
+
+function openTabFor(url) {
+  return gBrowser.tabs.find(
+    tab => !tab.closing && tab.linkedBrowser.currentURI.spec === url
+  );
+}
+
+async function storedOnDisk() {
+  // Every change resolves only once written, so the file is current here.
+  return (await IOUtils.readJSON(ZenTabSnoozeStore.path)).tabs;
+}
+
+add_task(async function test_snooze_closes_the_tab_and_wake_brings_it_back() {
+  await gZenWorkspaces.promiseInitialized;
+  await forgetAllSnoozedTabs();
+  const selected = gBrowser.selectedTab;
+  const tab = await openPage();
+  const spaceId = tab.getAttribute("zen-workspace-id");
+
+  Assert.ok(gZenTabSnooze.canSnooze(tab), "an ordinary page can be snoozed");
+  const closed = BrowserTestUtils.waitForTabClosing(tab);
+  await gZenTabSnooze.snoozeTabs([tab], "tomorrow");
+  await closed;
+
+  const [entry] = await ZenTabSnoozeStore.getEntries();
+  Assert.equal(entry.url, PAGE, "the address is kept");
+  Assert.equal(entry.workspaceId, spaceId, "the space is kept");
+  Assert.greater(entry.wakeAt, Date.now(), "it wakes in the future");
+  Assert.deepEqual(
+    (await storedOnDisk()).map(item => item.id),
+    [entry.id],
+    "and it is in the profile"
+  );
+  Assert.ok(!openTabFor(PAGE), "the tab is closed");
+
+  const opened = BrowserTestUtils.waitForEvent(
+    gBrowser.tabContainer,
+    "TabOpen"
+  );
+  await ZenTabSnoozeStore.wake([entry.id], { window });
+  const woken = (await opened).target;
+  Assert.equal(gBrowser.selectedTab, selected, "focus is not stolen");
+  Assert.equal(
+    woken.getAttribute("zen-workspace-id"),
+    spaceId,
+    "it is back in its space"
+  );
+  Assert.ok(!woken.linkedPanel, "it stays unloaded until it is used");
+  Assert.deepEqual(
+    await ZenTabSnoozeStore.getEntries(),
+    [],
+    "no longer snoozed"
+  );
+  Assert.deepEqual(await storedOnDisk(), [], "nor in the profile");
+  BrowserTestUtils.removeTab(woken);
+});
+
+add_task(async function test_the_tab_menu_offers_presets_and_save_for_later() {
+  await forgetAllSnoozedTabs();
+  const tab = await openPage();
+  const tabMenu = document.getElementById("tabContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
+  EventUtils.synthesizeMouseAtCenter(tab, { type: "contextmenu" });
+  await shown;
+
+  const menu = document.getElementById("context_zenSnoozeTab");
+  Assert.ok(
+    !menu.hasAttribute("disabled"),
+    "Snooze is offered for an ordinary page"
+  );
+  const popup = document.getElementById("context_zenSnoozeTabPopup");
+  const popupShown = BrowserTestUtils.waitForEvent(popup, "popupshown");
+  menu.openMenu(true);
+  await popupShown;
+
+  const presets = [...popup.querySelectorAll("menuitem")].map(
+    item => item.dataset.preset
+  );
+  Assert.ok(presets.includes("tomorrow"), "tomorrow morning is offered");
+  Assert.equal(presets.at(-1), "until-reopened", "save for later comes last");
+  await document.l10n.translateFragment(popup);
+  for (const item of popup.querySelectorAll("menuitem")) {
+    Assert.ok(item.label, `${item.dataset.preset} has a label`);
+  }
+
+  const closed = BrowserTestUtils.waitForTabClosing(tab);
+  const hidden = BrowserTestUtils.waitForEvent(tabMenu, "popuphidden");
+  popup.activateItem(popup.querySelector('[data-preset="until-reopened"]'));
+  await hidden;
+  await closed;
+  await TestUtils.waitForCondition(
+    async () => (await ZenTabSnoozeStore.getEntries()).length === 1,
+    "the tab is saved"
+  );
+  const [entry] = await ZenTabSnoozeStore.getEntries();
+  Assert.equal(entry.wakeAt, null, "saved for later never wakes by itself");
+  await forgetAllSnoozedTabs();
+});
+
+add_task(async function test_multiselected_tabs_are_snoozed_together() {
+  await forgetAllSnoozedTabs();
+  const first = await openPage(`${PAGE}?first`);
+  const second = await openPage(`${PAGE}?second`);
+  gBrowser.selectedTab = first;
+  gBrowser.addToMultiSelectedTabs(second);
+  await gZenTabSnooze.snoozeTabs(gBrowser.selectedTabs, "next-week");
+  await TestUtils.waitForCondition(
+    () => !openTabFor(`${PAGE}?first`) && !openTabFor(`${PAGE}?second`),
+    "both tabs close"
+  );
+  const urls = (await ZenTabSnoozeStore.getEntries()).map(entry => entry.url);
+  Assert.deepEqual(urls.sort(), [`${PAGE}?first`, `${PAGE}?second`]);
+  await forgetAllSnoozedTabs();
+});
+
+add_task(async function test_an_overdue_tab_wakes_into_the_space_in_use() {
+  await forgetAllSnoozedTabs();
+  const selected = gBrowser.selectedTab;
+  const opened = BrowserTestUtils.waitForEvent(
+    gBrowser.tabContainer,
+    "TabOpen"
+  );
+  await ZenTabSnoozeStore.add([
+    {
+      id: "overdue-test",
+      url: `${PAGE}?overdue`,
+      title: "Overdue",
+      workspaceId: "a-space-that-was-deleted",
+      snoozedAt: Date.now() - 1000,
+      wakeAt: Date.now() - 1,
+    },
+  ]);
+  const woken = (await opened).target;
+  Assert.equal(
+    woken.getAttribute("zen-workspace-id"),
+    gZenWorkspaces.activeWorkspace,
+    "a deleted space falls back to the one in use"
+  );
+  Assert.equal(gBrowser.selectedTab, selected, "focus is not stolen");
+  await TestUtils.waitForCondition(
+    async () => !(await ZenTabSnoozeStore.getEntries()).length,
+    "it is no longer snoozed"
+  );
+  BrowserTestUtils.removeTab(woken);
+});
+
+add_task(async function test_private_windows_cannot_snooze() {
+  const win = await BrowserTestUtils.openNewBrowserWindow({ private: true });
+  const tab = await BrowserTestUtils.openNewForegroundTab(win.gBrowser, PAGE);
+  Assert.ok(!win.gZenTabSnooze.canSnooze(tab), "private tabs are not kept");
+  await win.gZenTabSnooze.snoozeTabs([tab], "tomorrow");
+  Assert.ok(!tab.closing, "the private tab stays open");
+  Assert.deepEqual(await ZenTabSnoozeStore.getEntries(), [], "nothing stored");
+
+  const tabMenu = win.document.getElementById("tabContextMenu");
+  const shown = BrowserTestUtils.waitForEvent(tabMenu, "popupshown");
+  EventUtils.synthesizeMouseAtCenter(tab, { type: "contextmenu" }, win);
+  await shown;
+  Assert.ok(
+    win.document
+      .getElementById("context_zenSnoozeTab")
+      .hasAttribute("disabled"),
+    "Snooze is disabled in private windows"
+  );
+  tabMenu.hidePopup();
+  await BrowserTestUtils.closeWindow(win);
+});
+
+add_task(async function test_the_library_lists_and_forgets_snoozed_tabs() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["zen.library.enabled", true],
+      ["zen.library.last-tab", "history"],
+    ],
+  });
+  await forgetAllSnoozedTabs();
+  await ZenTabSnoozeStore.add([
+    {
+      id: "library-test",
+      url: `${PAGE}?library`,
+      title: "Saved page",
+      snoozedAt: Date.now(),
+      wakeAt: null,
+    },
+  ]);
+
+  gZenTabSnooze.showSnoozedTabs();
+  const library = document.querySelector("zen-library");
+  await TestUtils.waitForCondition(
+    () => Library.libraryProgress === 1 && library.activeTab === "snoozed",
+    "the library opens on the snoozed tabs"
+  );
+  const section = await TestUtils.waitForCondition(
+    () =>
+      library.querySelector("zen-library-snoozed-section .zen-library-row") &&
+      library.querySelector("zen-library-snoozed-section"),
+    "the saved tab is listed"
+  );
+  Assert.equal(
+    section.querySelector(".zen-library-row-title").textContent,
+    "Saved page"
+  );
+
+  section
+    .querySelector('[data-l10n-id="library-snoozed-forget-button"]')
+    .click();
+  await TestUtils.waitForCondition(
+    () => section.querySelector(".zen-library-empty"),
+    "the list is empty after deleting"
+  );
+  Assert.deepEqual(await ZenTabSnoozeStore.getEntries(), []);
+
+  Library.toggle();
+  await TestUtils.waitForCondition(
+    () => !Library.isLibraryOpen && Library.libraryProgress === 0,
+    "the library closes"
+  );
+});

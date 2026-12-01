@@ -24,6 +24,7 @@ BROWSER_CHROME_MANIFESTS += [
     "space_routing/browser.toml",
     "spaces/browser.toml",
     "split_view/browser.toml",
+    "tab_snooze/browser.toml",
     "tabs/browser.toml",
     "ub-actions/browser.toml",
     "ui/browser.toml",

@@ -22,6 +22,7 @@ library-downloads-section-title = Downloads
 library-boosts-section-title = Boosts
 library-media-section-title = Media
 library-spaces-section-title = Spaces
+library-snoozed-section-title = Snoozed
 
 library-filter-button = Filter
 library-open-legacy =
@@ -193,3 +194,15 @@ library-boosts-delete-button =
     .title = Delete boost
 library-boosts-menu-edit =
     .label = Edit Boost
+
+library-snoozed-search-placeholder =
+    .placeholder = Search snoozed tabs…
+library-snoozed-empty = Nothing snoozed. Right-click a tab and choose Snooze to put it away until later.
+library-snoozed-no-results = No snoozed tabs match your search
+# $time (String) - When the tab comes back, already formatted, e.g. "18:00" or "Sat 09:00"
+library-snoozed-wakes = Back { $time }
+library-snoozed-until-reopened = Saved for later
+library-snoozed-wake-button =
+    .title = Reopen now
+library-snoozed-forget-button =
+    .title = Delete

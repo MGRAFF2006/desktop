@@ -1,0 +1,315 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+import { nsZenDOMOperatedFeature } from "chrome://browser/content/zen-components/ZenCommonUtils.mjs";
+
+const lazy = {};
+
+ChromeUtils.defineESModuleGetters(lazy, {
+  ZenTabSnoozeModel: "resource:///modules/zen/ZenTabSnoozeModel.sys.mjs",
+  ZenTabSnoozeStore: "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs",
+  ContextualIdentityService:
+    "resource://gre/modules/ContextualIdentityService.sys.mjs",
+});
+
+const WOKE_TOAST_TIMEOUT_MS = 5000;
+
+/**
+ * Snoozing tabs in this window: the tab context menu, closing snoozed tabs
+ * and reopening them in the space (and folder) they came from. The list of
+ * snoozed tabs and the wake timer live in ZenTabSnoozeStore.
+ */
+class nsZenTabSnooze extends nsZenDOMOperatedFeature {
+  /** True once this window can take reopened tabs in. */
+  ready = false;
+
+  #timeFormat = null;
+  #dayTimeFormat = null;
+
+  init() {
+    this.#insertContextMenu();
+    // Popups and taskbar tabs have no spaces to put snoozed tabs back in.
+    if (!this.isPrivateWindow && gZenWorkspaces.shouldHaveWorkspaces) {
+      this.#markReady();
+    }
+  }
+
+  get isPrivateWindow() {
+    return PrivateBrowsingUtils.isWindowPrivate(window);
+  }
+
+  async #markReady() {
+    // Reopened tabs need the restored session and this window's spaces.
+    await SessionStore.promiseAllWindowsRestored;
+    await gZenWorkspaces.promiseInitialized;
+    if (window.closed) {
+      return;
+    }
+    this.ready = true;
+    lazy.ZenTabSnoozeStore.windowReady();
+  }
+
+  /**
+   * @param {MozTabbrowserTab} tab
+   * @returns {boolean} Whether the tab can be closed now and reopened later.
+   */
+  canSnooze(tab) {
+    return (
+      !this.isPrivateWindow &&
+      !!tab &&
+      !tab.closing &&
+      !tab.hasAttribute("zen-essential") &&
+      !tab.hasAttribute("zen-empty-tab") &&
+      !tab.hasAttribute("zen-glance-tab") &&
+      lazy.ZenTabSnoozeModel.isSnoozableURL(tab.linkedBrowser?.currentURI?.spec)
+    );
+  }
+
+  /**
+   * Stores the tabs, then closes them. Tabs that cannot be snoozed are left
+   * alone.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {string} presetId - A preset from ZenTabSnoozeModel.snoozePresets().
+   */
+  async snoozeTabs(tabs, presetId) {
+    const now = Date.now();
+    const wakeAt = lazy.ZenTabSnoozeModel.wakeTimeForPreset(
+      presetId,
+      new Date(now)
+    );
+    tabs = tabs.filter(tab => this.canSnooze(tab));
+    if (!tabs.length || wakeAt === undefined) {
+      return;
+    }
+    const entries = tabs.map(tab => this.#entryFor(tab, wakeAt, now));
+    try {
+      await lazy.ZenTabSnoozeStore.add(entries);
+    } catch (error) {
+      console.error("ZenTabSnooze: could not save snoozed tabs", error);
+      gZenUIManager.showToast("zen-tab-snooze-failed-toast");
+      return;
+    }
+    // Snoozed tabs come back through the Library, not "Reopen Closed Tab".
+    gBrowser.removeTabs(
+      tabs.filter(tab => tab.isConnected && !tab.closing),
+      { skipSessionStore: true, closeWindowWithLastTab: false }
+    );
+    gZenUIManager.showToast(
+      wakeAt === null ? "zen-tab-snooze-saved-toast" : "zen-tab-snooze-toast",
+      {
+        l10nArgs: {
+          count: entries.length,
+          time: wakeAt === null ? "" : this.formatWakeTime(wakeAt, now),
+        },
+      }
+    );
+  }
+
+  #entryFor(tab, wakeAt, now) {
+    const folder = tab.group?.isZenFolder ? tab.group : null;
+    return {
+      id: Services.uuid.generateUUID().toString().slice(1, -1),
+      url: tab.linkedBrowser.currentURI.spec,
+      title: tab.label,
+      icon: gBrowser.getIcon(tab) || null,
+      workspaceId: tab.getAttribute("zen-workspace-id") || null,
+      // Live folders fill themselves from a feed; don't put tabs back there.
+      folderId: folder && !folder.isLiveFolder ? folder.id : null,
+      pinned: tab.pinned,
+      userContextId: tab.userContextId,
+      snoozedAt: now,
+      wakeAt,
+    };
+  }
+
+  /**
+   * Reopens snoozed tabs in this window without loading them.
+   *
+   * @param {object[]} entries - Snoozed tabs from ZenTabSnoozeStore.
+   * @param {object} [options]
+   * @param {boolean} [options.select] - Select the first reopened tab instead
+   *   of announcing the tabs with a toast.
+   * @returns {string[]} The ids of the entries that were reopened.
+   */
+  restoreEntries(entries, { select = false } = {}) {
+    const reopened = [];
+    for (const entry of entries) {
+      try {
+        const tab = this.#restoreEntry(entry);
+        if (tab) {
+          reopened.push({ id: entry.id, tab, title: entry.title });
+        }
+      } catch (error) {
+        console.error("ZenTabSnooze: could not reopen", entry.url, error);
+      }
+    }
+    if (!reopened.length) {
+      return [];
+    }
+    if (select) {
+      gBrowser.selectedTab = reopened[0].tab;
+    } else {
+      gZenUIManager.showToast("zen-tab-snooze-woke-toast", {
+        l10nArgs: {
+          count: reopened.length,
+          title: reopened[0].title.slice(0, 60),
+        },
+        timeout: WOKE_TOAST_TIMEOUT_MS,
+      });
+    }
+    return reopened.map(item => item.id);
+  }
+
+  #restoreEntry(entry) {
+    const userContextId =
+      entry.userContextId &&
+      lazy.ContextualIdentityService.getPublicIdentityFromId(
+        entry.userContextId
+      )
+        ? entry.userContextId
+        : 0;
+    const tab = gBrowser.addTrustedTab(entry.url, {
+      createLazyBrowser: true,
+      lazyTabTitle: entry.title || undefined,
+      inBackground: true,
+      skipAnimation: true,
+      skipRoute: true,
+      userContextId,
+    });
+    if (!tab) {
+      return null;
+    }
+    if (entry.icon) {
+      gBrowser.setIcon(tab, entry.icon);
+    }
+    if (entry.pinned) {
+      gBrowser.pinTab(tab);
+    }
+    if (gZenWorkspaces.workspaceEnabled) {
+      // A deleted space falls back to the one in use.
+      const spaceId = gZenWorkspaces.getWorkspaceFromId(entry.workspaceId)
+        ? entry.workspaceId
+        : gZenWorkspaces.activeWorkspace;
+      gZenWorkspaces.moveTabToWorkspace(tab, spaceId);
+      const folder = entry.folderId
+        ? document.getElementById(entry.folderId)
+        : null;
+      if (
+        folder?.isZenFolder &&
+        !folder.isLiveFolder &&
+        folder.getAttribute("zen-workspace-id") === spaceId
+      ) {
+        folder.addTabs([tab]);
+      }
+    }
+    return tab;
+  }
+
+  /** Opens the Library on the list of snoozed tabs. */
+  showSnoozedTabs() {
+    const { ZenLibrary } = ChromeUtils.importESModule(
+      "moz-src:///zen/library/ZenLibrary.mjs",
+      { global: "current" }
+    );
+    ZenLibrary.toggle("snoozed");
+  }
+
+  /**
+   * Formats a wake time: only the time when it is today, otherwise with the
+   * weekday, or with the date when it is more than six days away.
+   *
+   * @param {number} wakeAt
+   * @param {number} [now]
+   * @returns {string}
+   */
+  formatWakeTime(wakeAt, now = Date.now()) {
+    const wake = new Date(wakeAt);
+    if (wake.toDateString() === new Date(now).toDateString()) {
+      this.#timeFormat ??= new Services.intl.DateTimeFormat(undefined, {
+        timeStyle: "short",
+      });
+      return this.#timeFormat.format(wake);
+    }
+    if (wakeAt - now < 6 * 24 * 60 * 60 * 1000) {
+      this.#dayTimeFormat ??= new Services.intl.DateTimeFormat(undefined, {
+        weekday: "short",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      return this.#dayTimeFormat.format(wake);
+    }
+    return new Services.intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(wake);
+  }
+
+  // Tab context menu
+
+  #insertContextMenu() {
+    const fragment = window.MozXULElement.parseXULToFragment(`
+      <menu id="context_zenSnoozeTab" data-lazy-l10n-id="tab-context-zen-snooze">
+        <menupopup id="context_zenSnoozeTabPopup"/>
+      </menu>
+    `);
+    const menu = fragment.firstElementChild;
+    const closeItem = document.getElementById("context_closeTab");
+    if (closeItem) {
+      closeItem.before(fragment);
+    } else {
+      document.getElementById("tabContextMenu").appendChild(fragment);
+    }
+    document
+      .getElementById("tabContextMenu")
+      .addEventListener("popupshowing", event => {
+        if (event.target.id === "tabContextMenu") {
+          if (this.#contextTabs().some(tab => this.canSnooze(tab))) {
+            menu.removeAttribute("disabled");
+          } else {
+            menu.setAttribute("disabled", "true");
+          }
+        }
+      });
+    const popup = document.getElementById("context_zenSnoozeTabPopup");
+    popup.addEventListener("popupshowing", () => this.#fillPresetMenu(popup));
+    popup.addEventListener("command", event => {
+      const presetId = event.target.dataset.preset;
+      if (presetId) {
+        this.snoozeTabs(this.#contextTabs(), presetId);
+      }
+    });
+  }
+
+  #contextTabs() {
+    const contextTab = TabContextMenu.contextTab;
+    if (!contextTab) {
+      return [];
+    }
+    return contextTab.multiselected ? gBrowser.selectedTabs : [contextTab];
+  }
+
+  #fillPresetMenu(popup) {
+    const now = Date.now();
+    const items = [];
+    for (const preset of lazy.ZenTabSnoozeModel.snoozePresets(new Date(now))) {
+      if (preset.wakeAt === null) {
+        items.push(document.createXULElement("menuseparator"));
+      }
+      const item = document.createXULElement("menuitem");
+      item.dataset.preset = preset.id;
+      document.l10n.setAttributes(
+        item,
+        `tab-context-zen-snooze-${preset.id}`,
+        preset.wakeAt === null
+          ? {}
+          : { time: this.formatWakeTime(preset.wakeAt, now) }
+      );
+      items.push(item);
+    }
+    popup.replaceChildren(...items);
+  }
+}
+
+window.gZenTabSnooze = new nsZenTabSnooze();

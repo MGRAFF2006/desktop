@@ -1,0 +1,566 @@
+/* Any copyright is dedicated to the Public Domain.
+   https://creativecommons.org/publicdomain/zero/1.0/ */
+
+// Wake times are local; pin the zone so DST cases mean the same everywhere.
+process.env.TZ = "Europe/Berlin";
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import * as model from "../ZenTabSnoozeModel.sys.mjs";
+
+const {
+  cleanEntries,
+  cleanEntry,
+  dueEntries,
+  isSnoozableURL,
+  nextWakeTime,
+  snoozePresets,
+  sortForDisplay,
+  wakeTimeForPreset,
+} = model;
+
+function local(year, month, day, hour, minute = 0, second = 0) {
+  return new Date(year, month - 1, day, hour, minute, second);
+}
+
+function presetsAt(date) {
+  return Object.fromEntries(
+    snoozePresets(date).map(preset => [
+      preset.id,
+      preset.wakeAt === null ? null : new Date(preset.wakeAt),
+    ])
+  );
+}
+
+function entry(overrides = {}) {
+  return {
+    id: "a",
+    url: "https://example.com/",
+    title: "Example",
+    icon: null,
+    workspaceId: "space-1",
+    folderId: null,
+    pinned: false,
+    userContextId: 0,
+    snoozedAt: 1,
+    wakeAt: 100,
+    ...overrides,
+  };
+}
+
+// Presets
+
+test("a Tuesday morning offers every preset at concrete local times", () => {
+  const presets = presetsAt(local(2026, 12, 1, 10, 17, 42));
+  assert.deepEqual(Object.keys(presets), [
+    "later-today",
+    "this-evening",
+    "tomorrow",
+    "weekend",
+    "next-week",
+    "until-reopened",
+  ]);
+  assert.deepEqual(presets["later-today"], local(2026, 12, 1, 13, 17));
+  assert.deepEqual(presets["this-evening"], local(2026, 12, 1, 18));
+  assert.deepEqual(presets.tomorrow, local(2026, 12, 2, 9));
+  assert.deepEqual(presets.weekend, local(2026, 12, 5, 9));
+  assert.deepEqual(presets["next-week"], local(2026, 12, 7, 9));
+  assert.equal(presets["until-reopened"], null);
+});
+
+test("late in the day, presets that would land tomorrow or too soon are left out", () => {
+  const evening = presetsAt(local(2026, 12, 1, 17, 30));
+  assert.equal("this-evening" in evening, false, "evening under an hour away");
+  assert.deepEqual(evening["later-today"], local(2026, 12, 1, 20, 30));
+
+  const night = presetsAt(local(2026, 12, 1, 22, 0));
+  assert.equal("later-today" in night, false, "three hours on is tomorrow");
+  assert.equal("this-evening" in night, false);
+  assert.deepEqual(night.tomorrow, local(2026, 12, 2, 9));
+});
+
+test("presets that coincide with an earlier one are offered once", () => {
+  const friday = presetsAt(local(2026, 12, 4, 10));
+  assert.equal("weekend" in friday, false, "Saturday 09:00 is tomorrow");
+  assert.deepEqual(friday.tomorrow, local(2026, 12, 5, 9));
+
+  const sunday = presetsAt(local(2026, 12, 6, 10));
+  assert.equal("weekend" in sunday, false, "already the weekend");
+  assert.equal("next-week" in sunday, false, "Monday 09:00 is tomorrow");
+  assert.deepEqual(sunday.tomorrow, local(2026, 12, 7, 9));
+
+  const monday = presetsAt(local(2026, 12, 7, 10));
+  assert.deepEqual(monday["next-week"], local(2026, 12, 14, 9));
+});
+
+test("wake times stay at 09:00 local time across the end of summer time", () => {
+  // Summer time ends on Sunday 2026-10-25 in Berlin, between Saturday
+  // ("tomorrow") and Monday ("next week").
+  const presets = presetsAt(local(2026, 10, 23, 10));
+  assert.equal(presets["next-week"].getHours(), 9);
+  assert.equal(presets["next-week"].getDate(), 26);
+  assert.equal(
+    presets["next-week"] - presets.tomorrow,
+    (2 * 24 + 1) * 60 * 60 * 1000,
+    "the extra hour of the night is kept"
+  );
+});
+
+test("a preset that is not offered right now has no wake time", () => {
+  const now = local(2026, 12, 1, 22);
+  assert.equal(wakeTimeForPreset("later-today", now), undefined);
+  assert.equal(wakeTimeForPreset("nonsense", now), undefined);
+  assert.equal(wakeTimeForPreset("until-reopened", now), null);
+  assert.equal(
+    wakeTimeForPreset("tomorrow", now),
+    local(2026, 12, 2, 9).getTime()
+  );
+});
+
+// Stored data
+
+test("only ordinary pages can be snoozed and reopened from disk", () => {
+  for (const url of [
+    "https://example.com/a?b#c",
+    "http://localhost:8080/",
+    "file:///home/user/notes.html",
+    "about:preferences",
+  ]) {
+    assert.equal(isSnoozableURL(url), true, url);
+  }
+  for (const url of [
+    "",
+    null,
+    "about:blank",
+    "about:newtab",
+    "about:home",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "chrome://browser/content/browser.xhtml",
+    "resource://gre/modules/Services.sys.mjs",
+    "moz-extension://id/page.html",
+    "not a url",
+    `https://example.com/${"a".repeat(9000)}`,
+  ]) {
+    assert.equal(isSnoozableURL(url), false, String(url));
+  }
+});
+
+test("stored entries are validated and bounded", () => {
+  assert.equal(cleanEntry(null), null);
+  assert.equal(cleanEntry(entry({ id: "" })), null);
+  assert.equal(cleanEntry(entry({ url: "javascript:alert(1)" })), null);
+
+  const cleaned = cleanEntry(
+    entry({
+      title: "x".repeat(600),
+      icon: "https://tracker.example/icon.png",
+      workspaceId: 5,
+      pinned: "yes",
+      userContextId: -3,
+      wakeAt: "soon",
+      extra: "dropped",
+    })
+  );
+  assert.equal(cleaned.title.length, 500);
+  assert.equal(cleaned.icon, null, "remote icons need a loading principal");
+  assert.equal(cleaned.workspaceId, null);
+  assert.equal(cleaned.pinned, false);
+  assert.equal(cleaned.userContextId, 0);
+  assert.equal(cleaned.wakeAt, null, "an invalid time means saved for later");
+  assert.equal("extra" in cleaned, false);
+
+  assert.equal(
+    cleanEntry(entry({ icon: "data:image/png;base64,AAAA" })).icon,
+    "data:image/png;base64,AAAA"
+  );
+  assert.equal(
+    cleanEntry(entry({ icon: `data:image/png;base64,${"A".repeat(20000)}` }))
+      .icon,
+    null
+  );
+});
+
+test("a corrupt or foreign file yields only valid, unique entries", () => {
+  assert.deepEqual(cleanEntries(null), []);
+  assert.deepEqual(cleanEntries({ tabs: "nope" }), []);
+  const entries = cleanEntries({
+    tabs: [
+      entry(),
+      entry({ title: "duplicate" }),
+      { id: "b" },
+      entry({ id: "c" }),
+    ],
+  });
+  assert.deepEqual(
+    entries.map(item => [item.id, item.title]),
+    [
+      ["a", "Example"],
+      ["c", "Example"],
+    ]
+  );
+});
+
+test("due entries, the next wake time and the display order", () => {
+  const entries = [
+    entry({ id: "later", wakeAt: 300 }),
+    entry({ id: "saved-old", wakeAt: null, snoozedAt: 1 }),
+    entry({ id: "due", wakeAt: 100 }),
+    entry({ id: "saved-new", wakeAt: null, snoozedAt: 2 }),
+  ];
+  assert.deepEqual(
+    dueEntries(entries, 100).map(item => item.id),
+    ["due"]
+  );
+  assert.equal(nextWakeTime(entries), 100);
+  assert.equal(nextWakeTime([entry({ wakeAt: null })]), null);
+  assert.deepEqual(
+    sortForDisplay(entries).map(item => item.id),
+    ["due", "later", "saved-new", "saved-old"]
+  );
+  assert.equal(entries[0].id, "later", "sorting copies");
+});
+
+// Store, loaded from its source with fake platform services.
+
+// Values made inside the vm context have that context's prototypes, which
+// strict deep equality tells apart; compare their plain data instead.
+function same(actual, expected, message) {
+  assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, message);
+}
+
+function loadModule(relativePath, globals, replacements = []) {
+  let source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  source = source.replace(/^import [\s\S]*?;\n/gm, "");
+  for (const [from, to] of replacements) {
+    assert.ok(source.includes(from), `source still contains ${from}`);
+    source = source.replace(from, to);
+  }
+  const context = vm.createContext({ console, ...globals });
+  vm.runInContext(source, context);
+  return context;
+}
+
+function storeHarness({ file, writeFails = false } = {}) {
+  const writes = [];
+  const moved = [];
+  const notifications = [];
+  const timers = [];
+  const windows = [];
+  const context = loadModule(
+    "../ZenTabSnoozeStore.sys.mjs",
+    {
+      ...model,
+      ChromeUtils: {
+        defineESModuleGetters(target) {
+          Object.assign(target, {
+            AsyncShutdown: { profileBeforeChange: { addBlocker() {} } },
+            BrowserWindowTracker: { orderedWindows: windows },
+            PrivateBrowsingUtils: { isWindowPrivate: win => !!win.private },
+            setTimeout: (callback, delay) => {
+              timers.push(delay);
+              return timers.length;
+            },
+            clearTimeout() {},
+          });
+        },
+      },
+      PathUtils: {
+        profileDir: "/profile",
+        join: (...parts) => parts.join("/"),
+      },
+      IOUtils: {
+        async readJSON() {
+          if (file === undefined) {
+            throw Object.assign(new Error("missing"), {
+              name: "NotFoundError",
+            });
+          }
+          if (file instanceof Error) {
+            throw file;
+          }
+          return JSON.parse(JSON.stringify(file));
+        },
+        async writeJSON(path, data, options) {
+          if (writeFails) {
+            throw new Error("disk full");
+          }
+          writes.push({
+            path,
+            data: JSON.parse(JSON.stringify(data)),
+            options,
+          });
+        },
+        async move(from, to) {
+          moved.push([from, to]);
+        },
+      },
+      Services: {
+        obs: {
+          addObserver() {},
+          notifyObservers: (_subject, topic) => notifications.push(topic),
+        },
+      },
+    },
+    [
+      ["export const CHANGED_TOPIC", "const CHANGED_TOPIC"],
+      ["export const ZenTabSnoozeStore =", "globalThis.ZenTabSnoozeStore ="],
+    ]
+  );
+  return {
+    store: context.ZenTabSnoozeStore,
+    writes,
+    moved,
+    notifications,
+    timers,
+    windows,
+  };
+}
+
+function fakeWindow({ synced = true, isPrivate = false, reopen } = {}) {
+  const restored = [];
+  return {
+    closed: false,
+    private: isPrivate,
+    gZenWorkspaces: { privateWindowOrDisabled: !synced },
+    restored,
+    gZenTabSnooze: {
+      ready: true,
+      restoreEntries(entries, options) {
+        restored.push({ ids: entries.map(item => item.id), options });
+        return reopen ? reopen(entries) : entries.map(item => item.id);
+      },
+    },
+  };
+}
+
+test("the store starts empty without a file and keeps a corrupt file aside", async () => {
+  const missing = storeHarness();
+  same(await missing.store.getEntries(), []);
+  same(missing.moved, []);
+
+  const corrupt = storeHarness({ file: new SyntaxError("bad JSON") });
+  same(await corrupt.store.getEntries(), []);
+  same(corrupt.moved, [
+    [
+      "/profile/zen-snoozed-tabs.json",
+      "/profile/zen-snoozed-tabs.json.corrupt",
+    ],
+  ]);
+});
+
+test("added tabs are written atomically and a failed write rolls them back", async () => {
+  const ok = storeHarness();
+  await ok.store.add([entry({ wakeAt: Date.now() + 60_000 })]);
+  assert.equal(ok.writes.length, 1);
+  assert.equal(ok.writes[0].path, "/profile/zen-snoozed-tabs.json");
+  same(ok.writes[0].options, {
+    tmpPath: "/profile/zen-snoozed-tabs.json.tmp",
+  });
+  assert.equal(ok.writes[0].data.version, 1);
+  same(
+    ok.writes[0].data.tabs.map(item => item.id),
+    ["a"]
+  );
+  assert.ok(ok.notifications.includes("zen-snoozed-tabs-changed"));
+
+  const failing = storeHarness({ writeFails: true });
+  await assert.rejects(failing.store.add([entry()]), /disk full/);
+  same(
+    await failing.store.getEntries(),
+    [],
+    "tabs that stay open are not also snoozed"
+  );
+});
+
+test("the wake timer never waits longer than ten minutes", async () => {
+  const harness = storeHarness({
+    file: { version: 1, tabs: [entry({ wakeAt: Date.now() + 86_400_000 })] },
+  });
+  await harness.store.init();
+  same(harness.timers, [10 * 60 * 1000]);
+});
+
+test("overdue tabs reopen in a ready synced window once one exists", async () => {
+  const harness = storeHarness({
+    file: {
+      version: 1,
+      tabs: [
+        entry({ id: "due", wakeAt: 5 }),
+        entry({ id: "future", wakeAt: Date.now() + 60_000 }),
+        entry({ id: "saved", wakeAt: null }),
+      ],
+    },
+  });
+  const privateWindow = fakeWindow({ isPrivate: true });
+  const unsynced = fakeWindow({ synced: false });
+  const synced = fakeWindow();
+  harness.windows.push(privateWindow, unsynced, synced);
+
+  harness.store.windowReady();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  same(privateWindow.restored, []);
+  same(unsynced.restored, []);
+  same(synced.restored, [{ ids: ["due"], options: { select: false } }]);
+  same(
+    (await harness.store.getEntries()).map(item => item.id),
+    ["future", "saved"]
+  );
+  same(
+    harness.writes.at(-1).data.tabs.map(item => item.id),
+    ["future", "saved"]
+  );
+});
+
+test("waking keeps entries the window could not reopen", async () => {
+  const harness = storeHarness({
+    file: { version: 1, tabs: [entry({ id: "a" }), entry({ id: "b" })] },
+  });
+  await harness.store.init();
+  const win = fakeWindow({ reopen: () => ["b"] });
+  assert.equal(
+    await harness.store.wake(["a", "b"], { window: win, select: true }),
+    true
+  );
+  same(win.restored, [{ ids: ["a", "b"], options: { select: true } }]);
+  same(
+    (await harness.store.getEntries()).map(item => item.id),
+    ["a"]
+  );
+  await harness.store.remove(["a"]);
+  same(await harness.store.getEntries(), []);
+});
+
+// Window side: reopening tabs where they came from.
+
+function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
+  const calls = [];
+  const tabs = [];
+  const toasts = [];
+  const gBrowser = {
+    addTrustedTab(url, options) {
+      const tab = { url, options, pinned: false };
+      tabs.push(tab);
+      calls.push(["addTrustedTab", url]);
+      return tab;
+    },
+    setIcon: (tab, icon) => calls.push(["setIcon", icon]),
+    pinTab: tab => {
+      tab.pinned = true;
+      calls.push(["pinTab"]);
+    },
+    selectedTab: null,
+  };
+  const context = loadModule("../ZenTabSnooze.mjs", {
+    nsZenDOMOperatedFeature: class {},
+    ChromeUtils: {
+      defineESModuleGetters(target) {
+        Object.assign(target, {
+          ZenTabSnoozeModel: model,
+          ZenTabSnoozeStore: {},
+          ContextualIdentityService: {
+            getPublicIdentityFromId: id =>
+              id === 2 ? { userContextId: 2 } : null,
+          },
+        });
+      },
+    },
+    window: {},
+    document: { getElementById: id => (folder?.id === id ? folder : null) },
+    gBrowser,
+    gZenWorkspaces: {
+      workspaceEnabled: true,
+      activeWorkspace: "active",
+      getWorkspaceFromId: id => (spaces.includes(id) ? { uuid: id } : null),
+      moveTabToWorkspace: (tab, id) => calls.push(["moveTabToWorkspace", id]),
+    },
+    gZenUIManager: {
+      showToast: (id, options) => toasts.push([id, options.l10nArgs]),
+    },
+  });
+  return {
+    snooze: context.window.gZenTabSnooze,
+    calls,
+    tabs,
+    toasts,
+    gBrowser,
+  };
+}
+
+test("a woken tab reopens unloaded in its space and folder, pinned as before", () => {
+  const folder = {
+    id: "folder-1",
+    isZenFolder: true,
+    isLiveFolder: false,
+    getAttribute: name => (name === "zen-workspace-id" ? "space-1" : null),
+    addTabs: tabs => harness.calls.push(["addTabs", tabs.length]),
+  };
+  const harness = windowHarness({ folder });
+  const ids = harness.snooze.restoreEntries([
+    entry({
+      folderId: "folder-1",
+      pinned: true,
+      icon: "data:image/png;base64,AAAA",
+      userContextId: 2,
+    }),
+  ]);
+  same(ids, ["a"]);
+  same(harness.tabs[0].options, {
+    createLazyBrowser: true,
+    lazyTabTitle: "Example",
+    inBackground: true,
+    skipAnimation: true,
+    skipRoute: true,
+    userContextId: 2,
+  });
+  same(harness.calls, [
+    ["addTrustedTab", "https://example.com/"],
+    ["setIcon", "data:image/png;base64,AAAA"],
+    ["pinTab"],
+    ["moveTabToWorkspace", "space-1"],
+    ["addTabs", 1],
+  ]);
+  assert.equal(harness.gBrowser.selectedTab, null, "focus is not stolen");
+  same(harness.toasts, [
+    ["zen-tab-snooze-woke-toast", { count: 1, title: "Example" }],
+  ]);
+});
+
+test("a deleted space, folder or container falls back without losing the tab", () => {
+  const harness = windowHarness({ spaces: ["active"] });
+  const ids = harness.snooze.restoreEntries(
+    [entry({ workspaceId: "gone", folderId: "gone-folder", userContextId: 7 })],
+    { select: true }
+  );
+  same(ids, ["a"]);
+  assert.equal(harness.tabs[0].options.userContextId, 0);
+  same(harness.calls, [
+    ["addTrustedTab", "https://example.com/"],
+    ["moveTabToWorkspace", "active"],
+  ]);
+  assert.equal(harness.gBrowser.selectedTab, harness.tabs[0]);
+  same(harness.toasts, [], "a chosen tab needs no announcement");
+});
+
+test("a folder that moved to another space is not reused", () => {
+  const folder = {
+    id: "folder-1",
+    isZenFolder: true,
+    isLiveFolder: false,
+    getAttribute: () => "other-space",
+    addTabs: () => assert.fail("must not join a folder in another space"),
+  };
+  const harness = windowHarness({ folder });
+  same(harness.snooze.restoreEntries([entry({ folderId: "folder-1" })]), ["a"]);
+});
+
+test("a tab that fails to open stays snoozed", () => {
+  const harness = windowHarness();
+  harness.gBrowser.addTrustedTab = () => null;
+  same(harness.snooze.restoreEntries([entry()]), []);
+  same(harness.toasts, []);
+});
