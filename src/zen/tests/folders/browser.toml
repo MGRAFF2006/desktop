@@ -12,6 +12,8 @@ support-files = [
 
 ["browser_folder_collapse_all.js"]
 
+["browser_folder_context_menu_pin_state.js"]
+
 ["browser_folder_create.js"]
 
 ["browser_folder_density.js"]
@@ -31,6 +33,10 @@ support-files = [
 ["browser_folder_max_subfolders.js"]
 
 ["browser_folder_multiselected.js"]
+
+["browser_folder_move_into_pinned.js"]
+
+["browser_folder_new_folder_area.js"]
 
 ["browser_folder_owner_tabs.js"]
 
