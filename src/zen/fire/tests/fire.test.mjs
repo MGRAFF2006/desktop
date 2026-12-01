@@ -88,7 +88,7 @@ function resetEnv() {
     failHistoryRead: 0,
     onCloseTabs: null,
     onUnload: null,
-    fireWidget: { disabled: false },
+    fireWidget: { disabled: false, instances: [] },
     events: [],
   };
 }
@@ -239,7 +239,18 @@ globalThis.Services = {
   },
 };
 
-const { ZenFire, FIREPROOF_PERMISSION } = await import("../ZenFire.sys.mjs");
+const { ZenFire, ZenFireWidget, FIREPROOF_PERMISSION } = await import(
+  "../ZenFire.sys.mjs"
+);
+
+// A toolbar button node; Fluent sets its label and tooltip.
+function buttonNode() {
+  const node = { l10nId: "zen-fire-button" };
+  node.ownerDocument = {
+    l10n: { setAttributes: (element, id) => (element.l10nId = id) },
+  };
+  return node;
+}
 
 function makePrincipal(
   origin,
@@ -722,6 +733,31 @@ test("a window closed while its tab is closing doesn't hang the burn", async () 
   assert.ok(settled, "the burn finishes");
   assert.equal(ZenFire.isBurning, false);
   assert.equal(env.fireWidget.disabled, false, "the Fire button is enabled");
+});
+
+test("the Fire button says a burn is running", async () => {
+  resetEnv();
+  const placed = buttonNode();
+  env.fireWidget.instances = [{ node: placed }];
+  let duringBurn = null;
+  env.onCloseTabs = () => {
+    // A window opened during the burn builds its button now.
+    const built = buttonNode();
+    ZenFireWidget.onCreated(built);
+    duringBurn = { placed: placed.l10nId, built: built.l10nId };
+  };
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(duringBurn, {
+    placed: "zen-fire-button-burning",
+    built: "zen-fire-button-burning",
+  });
+  assert.equal(placed.l10nId, "zen-fire-button", "the label is back");
+  const idle = buttonNode();
+  ZenFireWidget.onCreated(idle);
+  assert.equal(idle.l10nId, "zen-fire-button");
 });
 
 test("the Fire button is disabled while a burn runs", async () => {

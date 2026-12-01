@@ -45,6 +45,22 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
 const FIRE_BUTTON_ID = "zen-fire-button";
+const FIRE_BUTTON_L10N_ID = "zen-fire-button";
+const FIRE_BUTTON_BURNING_L10N_ID = "zen-fire-button-burning";
+
+/**
+ * Labels a Fire button node for the current state; while a burn runs, its
+ * label and tooltip say so, which also tells why it is disabled.
+ *
+ * @param {Element} node
+ * @param {boolean} burning
+ */
+function labelFireButton(node, burning) {
+  node.ownerDocument.l10n.setAttributes(
+    node,
+    burning ? FIRE_BUTTON_BURNING_L10N_ID : FIRE_BUTTON_L10N_ID
+  );
+}
 
 // Glance closes its tabs after an animation, and a page may refuse to unload,
 // so closing tabs waits at most this long before clearing data anyway.
@@ -256,6 +272,11 @@ class nsZenFire {
       const widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
       if (widget) {
         widget.disabled = burning;
+        for (const instance of widget.instances) {
+          if (instance.node) {
+            labelFireButton(instance.node, burning);
+          }
+        }
       }
     } catch (error) {
       console.error("ZenFire: could not update the Fire button", error);
@@ -1098,7 +1119,13 @@ export const ZenFire = new nsZenFire();
  */
 export const ZenFireWidget = {
   id: FIRE_BUTTON_ID,
-  l10nId: "zen-fire-button",
+  l10nId: FIRE_BUTTON_L10N_ID,
+  // A button built while a burn runs, e.g. in a new window, says so too.
+  onCreated(node) {
+    if (ZenFire.isBurning) {
+      labelFireButton(node, true);
+    }
+  },
   onCommand(event) {
     ZenFire.confirmAndBurn(event.target.ownerGlobal).catch(console.error);
   },
