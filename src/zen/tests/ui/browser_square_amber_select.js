@@ -148,14 +148,44 @@ const FORM_PAGE =
   </form>
 </body>`);
 
-// The primary text of each suggestion row: .ac-title-text for form
-// history, .line1-label for logins.
-function autocompleteRowTexts(popup) {
-  return [
-    ...popup.querySelectorAll(
-      ".autocomplete-richlistitem:not([collapsed]) :is(.ac-title-text, .line1-label)"
-    ),
-  ].filter(el => el.textContent.trim() && el.getBoundingClientRect().width > 0);
+// Suggestion rows and their text. Row markup differs between autocomplete
+// versions (.ac-title-text, .line1-label, a row-item element with shadow
+// DOM), so walk each row, shadow trees included, for visible elements that
+// render text of their own.
+function autocompleteRows(popup) {
+  return [...popup.querySelectorAll("richlistitem")].filter(
+    row =>
+      !row.hasAttribute("collapsed") && row.getBoundingClientRect().height > 0
+  );
+}
+
+function ownText(el) {
+  const text = [...el.childNodes]
+    .filter(node => node.nodeType === Node.TEXT_NODE)
+    .map(node => node.textContent)
+    .join("")
+    .trim();
+  if (text) {
+    return text;
+  }
+  return ["label", "description"].includes(el.localName)
+    ? (el.getAttribute("value") ?? "").trim()
+    : "";
+}
+
+function textElements(row) {
+  const found = [];
+  const walk = node => {
+    const root = node.openOrClosedShadowRoot ?? node.shadowRoot;
+    for (const child of [...node.children, ...(root?.children ?? [])]) {
+      if (ownText(child) && child.getBoundingClientRect().width > 0) {
+        found.push(child);
+      }
+      walk(child);
+    }
+  };
+  walk(row);
+  return found;
 }
 
 // Text colour with the opacity of the element and its row applied.
@@ -165,7 +195,7 @@ function effectiveText(el) {
   for (
     let node = el;
     node && node.localName !== "panel";
-    node = node.parentElement
+    node = node.parentElement ?? node.getRootNode().host
   ) {
     alpha *= parseFloat(getComputedStyle(node).opacity);
   }
@@ -184,7 +214,7 @@ async function openAutocomplete(browser, inputId) {
   await shown;
   // Rows are appended after the popup shows.
   await TestUtils.waitForCondition(
-    () => autocompleteRowTexts(popup).length,
+    () => autocompleteRows(popup).some(row => textElements(row).length),
     `#${inputId}: suggestion rows are shown`
   );
   return popup;
@@ -246,11 +276,16 @@ add_task(async function test_autocomplete_popups_stay_readable() {
         ]) {
           const where = `${amber ? "amber" : "plain"} ${scheme} window, ${name}`;
           const popup = await openAutocomplete(browser, inputId);
-          for (const el of autocompleteRowTexts(popup)) {
-            if (el.closest("richlistitem").hasAttribute("selected")) {
+          for (const row of autocompleteRows(popup)) {
+            if (row.hasAttribute("selected")) {
               continue;
             }
-            const bg = paintedBackground(popup, el.closest("richlistitem"));
+            // The first text in a row is its main label.
+            const [el] = textElements(row);
+            if (!el) {
+              continue;
+            }
+            const bg = paintedBackground(popup, row);
             const text = effectiveText(el);
             ok(bg, `${where}: the row background resolves`);
             if (!bg) {
@@ -260,7 +295,7 @@ add_task(async function test_autocomplete_popups_stay_readable() {
             Assert.greaterOrEqual(
               ratio,
               4.5,
-              `${where}: "${el.textContent.trim()}" ${getComputedStyle(el).color} ` +
+              `${where}: "${ownText(el)}" ${getComputedStyle(el).color} ` +
                 `on rgb(${bg.map(Math.round)}) reaches 4.5:1 (${ratio.toFixed(2)})`
             );
           }
