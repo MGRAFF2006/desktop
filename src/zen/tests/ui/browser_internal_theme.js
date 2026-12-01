@@ -72,7 +72,10 @@ add_task(async function test_open_pages_follow_theme_changes_and_navigation() {
             false,
             "https://example.com/"
           );
-          BrowserTestUtils.loadURIString(second, "https://example.com/");
+          BrowserTestUtils.loadURIString({
+            browser: second,
+            uriString: "https://example.com/",
+          });
           await loaded;
           await SpecialPowers.spawn(second, [], () => {
             Assert.equal(
@@ -108,6 +111,55 @@ add_task(async function test_system_scheme_releases_the_page_override() {
         await waitForInternalTheme(browser, accent, "");
       } finally {
         await SpecialPowers.popPrefEnv();
+      }
+    });
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+add_task(async function test_page_info_keeps_theme_after_retitle() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["zen.theme.accent-color", "#2468ac"],
+      ["zen.view.window.scheme", 1],
+    ],
+  });
+  try {
+    await BrowserTestUtils.withNewTab("https://example.com/", async browser => {
+      const url = "chrome://browser/content/pageinfo/pageInfo.xhtml";
+      const loaded = BrowserTestUtils.domWindowOpenedAndLoaded(
+        null,
+        win => win.document.documentURI === url
+      );
+      const dialog = window.openDialog(
+        url,
+        "",
+        "chrome,dialog=no,resizable",
+        { browser }
+      );
+      await loaded;
+      try {
+        // Page Info retitles its root once the page data arrives. Fluent then
+        // rewrites the root's localizable style attribute.
+        await TestUtils.waitForCondition(
+          () => dialog.document.title.includes("example.com"),
+          "Page Info shows the page's address in its title"
+        );
+        await TestUtils.waitForTick();
+        const style = dialog.document.documentElement.style;
+        Assert.equal(
+          style.getPropertyValue("--zen-primary-color"),
+          "#2468ac",
+          "The accent survives the retitle"
+        );
+        Assert.equal(
+          style.colorScheme,
+          "light",
+          "The scheme survives the retitle"
+        );
+      } finally {
+        await BrowserTestUtils.closeWindow(dialog);
       }
     });
   } finally {
