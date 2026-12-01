@@ -581,12 +581,20 @@ body,
       background: #121416 !important;
     }
 
-    #urlbar-background {
+    /* The URL bar background is a .urlbar-background element, which the
+     * omnibox styles with !important rules of their own (collapsed, open,
+     * focused); these selectors outweigh them. */
+    :root #urlbar .urlbar-background,
+    :root #urlbar[breakout-extend] .urlbar-background {
       background-color: #121416 !important;
       border-radius: 0 !important;
     }
 
-    #urlbar[focused] #urlbar-background,
+    :root #urlbar[focused]:not([suppress-focus-border]) .urlbar-background {
+      outline: 1px solid #efa34f !important;
+      outline-offset: -1px !important;
+    }
+
     .tabbrowser-tab[selected] .tab-background {
       outline: 1px solid #efa34f !important;
       outline-offset: -1px;
