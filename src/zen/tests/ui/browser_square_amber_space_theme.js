@@ -94,9 +94,13 @@ function visibleToolbarButton() {
   });
 }
 
-async function applyTheme(colors) {
+async function applyTheme(colors, texture = 0) {
   const ws = gZenWorkspaces.getActiveWorkspace();
-  ws.theme = gZenThemePicker.constructor.getTheme(themeColors(colors), 0.8, 0);
+  ws.theme = gZenThemePicker.constructor.getTheme(
+    themeColors(colors),
+    0.8,
+    texture
+  );
   gZenWorkspaces.saveWorkspace(ws);
   const active = gZenWorkspaces.getActiveWorkspace();
   gZenThemePicker.onWorkspaceChange(active);
@@ -261,5 +265,100 @@ add_task(async function test_square_amber_beats_space_theme() {
     }
     await SpecialPowers.popPrefEnv();
   }
+  await SpecialPowers.popPrefEnv();
+});
+
+function sameColor(a, b) {
+  const [x, y] = [rgba(a), rgba(b)];
+  return (
+    x &&
+    y &&
+    x.rgb.every((v, i) => Math.abs(v - y.rgb[i]) <= 1) &&
+    Math.abs(x.a - y.a) < 0.01
+  );
+}
+
+add_task(async function test_space_colours_return_when_preset_is_off() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["zen.theme.use-system-colors", false],
+      ["zen.view.window.scheme", 1],
+      ["zen.theme.square-amber", true],
+    ],
+  });
+  if (matchMedia("(forced-colors: active)").matches) {
+    ok(true, "The preset leaves colours to the system in forced colours");
+    await SpecialPowers.popPrefEnv();
+    return;
+  }
+  // A space that resolves light, so the scheme checks below can only pass
+  // once the preset's dark scheme is gone.
+  const wsEl = await applyTheme([[250, 250, 240]], 0.3);
+  const bgEl = gZenThemePicker.browserBackgroundElement;
+  is(
+    getComputedStyle(bgEl, "::after").backgroundColor,
+    kAmberBackground,
+    "Precondition: the preset paints the background"
+  );
+  is(wsEl.style.colorScheme, "light", "Precondition: the space resolves light");
+  is(
+    getComputedStyle(wsEl).colorScheme,
+    "dark",
+    "Precondition: the preset overrides the space scheme"
+  );
+
+  await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", false]] });
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await Promise.allSettled(
+    bgEl.getAnimations({ subtree: true }).map(animation => animation.finished)
+  );
+
+  const wsStyle = getComputedStyle(wsEl);
+  const spaceText = wsEl.style.getPropertyValue("--toolbox-textcolor");
+  is(
+    wsStyle.getPropertyValue("--toolbox-textcolor").trim(),
+    spaceText,
+    "The space's text colour is back"
+  );
+  ok(
+    sameColor(wsStyle.color, spaceText),
+    `Sidebar text paints the space colour again (${wsStyle.color})`
+  );
+  is(
+    wsStyle.getPropertyValue("--zen-primary-color").trim(),
+    wsEl.style.getPropertyValue("--zen-primary-color"),
+    "The space's accent is back"
+  );
+  is(wsStyle.colorScheme, "light", "The space's own light scheme is back");
+  is(
+    getComputedStyle(document.getElementById("browser")).colorScheme,
+    "light",
+    "#browser follows the light space again"
+  );
+
+  const gradient = bgEl.style
+    .getPropertyValue("--zen-main-browser-background")
+    .trim();
+  const after = getComputedStyle(bgEl, "::after");
+  isnot(
+    after.backgroundColor,
+    kAmberBackground,
+    "The background no longer paints the preset colour"
+  );
+  if (rgba(gradient)) {
+    ok(
+      sameColor(after.backgroundColor, gradient),
+      `The background paints the space colour ${gradient} again`
+    );
+  } else {
+    isnot(after.backgroundImage, "none", "The space gradient is painted again");
+  }
+  is(
+    getComputedStyle(bgEl.querySelector(".zen-browser-grain")).display,
+    "flex",
+    "The space grain is shown again"
+  );
+
+  await SpecialPowers.popPrefEnv();
   await SpecialPowers.popPrefEnv();
 });
