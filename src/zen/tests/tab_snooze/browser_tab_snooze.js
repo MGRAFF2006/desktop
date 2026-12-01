@@ -213,6 +213,51 @@ add_task(async function test_an_overdue_tab_wakes_into_the_space_in_use() {
   BrowserTestUtils.removeTab(woken);
 });
 
+add_task(
+  async function test_snoozing_from_another_window_leaves_nothing_to_reopen() {
+    await forgetAllSnoozedTabs();
+    const win = await BrowserTestUtils.openNewBrowserWindow();
+    await win.gZenWorkspaces.promiseInitialized;
+    await TestUtils.waitForCondition(
+      () => win.gZenTabSnooze.ready,
+      "the second window can take snoozed tabs"
+    );
+    // The page is shown in this window; the second window has a blank copy.
+    const url = `${PAGE}?from-another-window`;
+    const tab = await openPage(url);
+    const copy = await TestUtils.waitForCondition(
+      () => win.document.getElementById(tab.id),
+      "the tab is mirrored into the second window"
+    );
+    Assert.ok(win.gZenTabSnooze.canSnooze(copy), "the copy can be snoozed");
+
+    await win.gZenTabSnooze.snoozeTabs([copy], "tomorrow");
+    await TestUtils.waitForCondition(
+      () => !tab.isConnected,
+      "the copy showing the page closes as well"
+    );
+    const closedUrls = w =>
+      SessionStore.getClosedTabDataForWindow(w).map(
+        data => data.state.entries[(data.state.index || 1) - 1]?.url
+      );
+    Assert.ok(
+      !closedUrls(window).includes(url),
+      "the window that showed the page can't reopen it from closed tabs"
+    );
+    Assert.ok(
+      !closedUrls(win).includes(url),
+      "nor can the window it was snoozed from"
+    );
+    Assert.deepEqual(
+      (await ZenTabSnoozeStore.getEntries()).map(entry => entry.url),
+      [url],
+      "it is snoozed once"
+    );
+    await BrowserTestUtils.closeWindow(win);
+    await forgetAllSnoozedTabs();
+  }
+);
+
 add_task(async function test_private_windows_cannot_snooze() {
   const win = await BrowserTestUtils.openNewBrowserWindow({ private: true });
   const tab = await BrowserTestUtils.openNewForegroundTab(win.gBrowser, PAGE);
