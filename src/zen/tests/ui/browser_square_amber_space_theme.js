@@ -113,6 +113,18 @@ async function applyTheme(colors) {
     "Space wrote its inline theme values"
   );
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  // The background ::before fades its colour (inactive-window transition),
+  // so it reaches the preset colour only once that transition ends.
+  const animations = gZenThemePicker.browserBackgroundElement.getAnimations({
+    subtree: true,
+  });
+  for (const animation of animations) {
+    info(
+      `Waiting for ${animation.transitionProperty ?? animation.animationName} ` +
+        `on ${animation.effect?.pseudoElement ?? "element"}`
+    );
+  }
+  await Promise.allSettled(animations.map(animation => animation.finished));
   return wsEl;
 }
 
