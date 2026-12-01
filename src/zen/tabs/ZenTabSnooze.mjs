@@ -30,7 +30,7 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
   ready = false;
 
   #timeFormat = null;
-  #dayTimeFormat = null;
+  #weekdayFormat = null;
   // Tabs waiting for their snooze to be saved, so a second request for the
   // same tab doesn't store it twice.
   #snoozing = new WeakSet();
@@ -370,19 +370,20 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
    */
   formatWakeTime(wakeAt, now = Date.now()) {
     const wake = new Date(wakeAt);
+    // Firefox applies the system's 12/24-hour setting only to timeStyle and
+    // dateStyle, so every time uses timeStyle; hour/minute options showed
+    // "Wed 9:00 AM" next to "21:35".
+    this.#timeFormat ??= new Services.intl.DateTimeFormat(undefined, {
+      timeStyle: "short",
+    });
     if (wake.toDateString() === new Date(now).toDateString()) {
-      this.#timeFormat ??= new Services.intl.DateTimeFormat(undefined, {
-        timeStyle: "short",
-      });
       return this.#timeFormat.format(wake);
     }
     if (wakeAt - now < 6 * 24 * 60 * 60 * 1000) {
-      this.#dayTimeFormat ??= new Services.intl.DateTimeFormat(undefined, {
+      this.#weekdayFormat ??= new Services.intl.DateTimeFormat(undefined, {
         weekday: "short",
-        hour: "numeric",
-        minute: "2-digit",
       });
-      return this.#dayTimeFormat.format(wake);
+      return `${this.#weekdayFormat.format(wake)} ${this.#timeFormat.format(wake)}`;
     }
     return new Services.intl.DateTimeFormat(undefined, {
       dateStyle: "medium",

@@ -561,6 +561,17 @@ function windowHarness({
     window: {},
     Services: {
       uuid: { generateUUID: () => "{0000-snoozed}" },
+      // Shows which options each part was formatted with.
+      intl: {
+        DateTimeFormat: class {
+          constructor(locale, options) {
+            this.options = options;
+          }
+          format() {
+            return `<${Object.keys(this.options).join("+")}>`;
+          }
+        },
+      },
       wm: { getEnumerator: () => windows },
     },
     PrivateBrowsingUtils: { isWindowPrivate: () => false },
@@ -809,4 +820,21 @@ test("a page told to stay open is neither closed nor snoozed", async () => {
   await alone.snooze.snoozeTabs([stay], "until-reopened");
   same(alone.stored, []);
   same(alone.toasts, [], "no snooze toast when nothing was snoozed");
+});
+
+test("every wake time shows its time in the system's time style", () => {
+  const { snooze } = windowHarness();
+  const now = local(2026, 12, 1, 10, 0).getTime();
+  assert.equal(
+    snooze.formatWakeTime(local(2026, 12, 1, 13, 0).getTime(), now),
+    "<timeStyle>"
+  );
+  assert.equal(
+    snooze.formatWakeTime(local(2026, 12, 2, 9, 0).getTime(), now),
+    "<weekday> <timeStyle>"
+  );
+  assert.equal(
+    snooze.formatWakeTime(local(2026, 12, 10, 9, 0).getTime(), now),
+    "<dateStyle+timeStyle>"
+  );
 });
