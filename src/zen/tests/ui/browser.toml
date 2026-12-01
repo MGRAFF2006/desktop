@@ -48,3 +48,5 @@ support-files = ["!/toolkit/components/reader/tests/browser/readerModeArticle.ht
 ["browser_square_amber_space_theme.js"]
 
 ["browser_square_amber_surfaces.js"]
+
+["browser_square_amber_select.js"]

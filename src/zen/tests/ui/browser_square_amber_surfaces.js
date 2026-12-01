@@ -33,6 +33,68 @@ function scheme(el) {
   return getComputedStyle(el).colorScheme;
 }
 
+function rgba(css) {
+  const c = InspectorUtils.colorToRGBA(css, document);
+  return c && { rgb: [c.r, c.g, c.b], a: c.a };
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map(v => {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function over(fg, alpha, bg) {
+  return fg.map((v, i) => v * alpha + bg[i] * (1 - alpha));
+}
+
+// Opens the Library on its spaces view, hands the active space's card to
+// `check`, and closes the Library again.
+async function withSpaceCard(check) {
+  // Opening the spaces view reports a ResizeObserver loop (gh-16192).
+  ignoreAllUncaughtExceptions();
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["zen.library.enabled", true],
+      ["zen.library.last-tab", "history"],
+    ],
+  });
+  const Library = customElements.get("zen-library");
+  const library = document.querySelector("zen-library");
+  Library.toggle("spaces");
+  await TestUtils.waitForCondition(
+    () =>
+      Library.libraryProgress === 1 && !library.hasAttribute("transitioning"),
+    "The library settles open"
+  );
+  const section = document.querySelector("zen-library-spaces-section");
+  await section.updateComplete;
+  const card = await TestUtils.waitForCondition(
+    () =>
+      section.querySelector(
+        `.zen-library-space[data-uuid="${gZenWorkspaces.activeWorkspace}"]`
+      ),
+    "The active space has a card"
+  );
+  await check(card);
+  Library.toggle();
+  await TestUtils.waitForCondition(
+    () => !Library.isLibraryOpen && Library.libraryProgress === 0,
+    "The library settles closed"
+  );
+  library.activeTab = "history";
+  await library.updateComplete;
+  await SpecialPowers.popPrefEnv();
+  ignoreAllUncaughtExceptions(false);
+}
+
 add_setup(async function () {
   await gZenWorkspaces.promiseInitialized;
   const uuid = gZenWorkspaces.activeWorkspace;
@@ -141,9 +203,20 @@ add_task(async function test_toasts_follow_the_preset() {
   }
   await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", true]] });
   const container = document.getElementById("zen-toast-container");
-  await gZenUIManager.showToast(kToastTitle, { timeout: 1000 });
+  await gZenUIManager.showToast(kToastTitle, {
+    timeout: 1000,
+    button: { id: "zen-test-toast-button", command: () => {} },
+  });
   const toast = container.querySelector(".zen-toast");
   ok(toast, "A toast is shown");
+  is(getComputedStyle(toast).borderTopLeftRadius, "0px", "The toast is square");
+  const button = toast.querySelector("button");
+  ok(button, "The toast has a button");
+  is(
+    getComputedStyle(button).borderTopLeftRadius,
+    "0px",
+    "The toast button is square"
+  );
   is(scheme(container), "dark", "Toasts use the dark scheme");
   const style = getComputedStyle(toast);
   is(style.backgroundColor, kSurface, "The toast uses the preset surface");
@@ -160,52 +233,41 @@ add_task(async function test_library_space_cards_follow_the_preset() {
   if (matchMedia("(forced-colors: active)").matches) {
     return;
   }
-  // Opening the spaces view reports a ResizeObserver loop (gh-16192).
-  ignoreAllUncaughtExceptions();
-  await SpecialPowers.pushPrefEnv({
-    set: [
-      ["zen.theme.square-amber", true],
-      ["zen.library.enabled", true],
-      ["zen.library.last-tab", "history"],
-    ],
+  await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", true]] });
+  await withSpaceCard(card => {
+    const background = card.querySelector(".zen-library-space-background");
+    is(scheme(card), "dark", "The card uses the dark scheme");
+    is(scheme(background), "dark", "The card background uses the dark scheme");
+    is(getComputedStyle(card).color, kText, "Card text uses the preset colour");
+    const paint = getComputedStyle(background, "::after");
+    is(paint.backgroundColor, kSurface, "The card paints the preset surface");
+    is(paint.backgroundImage, "none", "The card paints no space gradient");
+    is(
+      getComputedStyle(background.querySelector(".zen-browser-grain")).display,
+      "none",
+      "The card shows no space grain"
+    );
+    // Like the sidebar: the preset's secondary text share and selected tab
+    // surface, not the ones the space writes onto the card.
+    const style = getComputedStyle(card);
+    is(
+      style.getPropertyValue("--toolbox-textcolor-secondary-opacity").trim(),
+      "0.75",
+      "Card secondary text uses the preset's share"
+    );
+    is(
+      style.getPropertyValue("--zen-selected-tab-surface").trim(),
+      "",
+      "Card selected tabs use the default surface"
+    );
+    for (const el of [card, background]) {
+      is(
+        getComputedStyle(el).borderTopLeftRadius,
+        "0px",
+        `${el.className.split(" ")[0]} is square`
+      );
+    }
   });
-  const Library = customElements.get("zen-library");
-  const library = document.querySelector("zen-library");
-  Library.toggle("spaces");
-  await TestUtils.waitForCondition(
-    () =>
-      Library.libraryProgress === 1 && !library.hasAttribute("transitioning"),
-    "The library settles open"
-  );
-  const section = document.querySelector("zen-library-spaces-section");
-  await section.updateComplete;
-  const card = await TestUtils.waitForCondition(
-    () =>
-      section.querySelector(
-        `.zen-library-space[data-uuid="${gZenWorkspaces.activeWorkspace}"]`
-      ),
-    "The active space has a card"
-  );
-  const background = card.querySelector(".zen-library-space-background");
-  is(scheme(card), "dark", "The card uses the dark scheme");
-  is(scheme(background), "dark", "The card background uses the dark scheme");
-  is(getComputedStyle(card).color, kText, "Card text uses the preset colour");
-  const paint = getComputedStyle(background, "::after");
-  is(paint.backgroundColor, kSurface, "The card paints the preset surface");
-  is(paint.backgroundImage, "none", "The card paints no space gradient");
-  is(
-    getComputedStyle(background.querySelector(".zen-browser-grain")).display,
-    "none",
-    "The card shows no space grain"
-  );
-
-  Library.toggle();
-  await TestUtils.waitForCondition(
-    () => !Library.isLibraryOpen && Library.libraryProgress === 0,
-    "The library settles closed"
-  );
-  library.activeTab = "history";
-  await library.updateComplete;
   await SpecialPowers.popPrefEnv();
 });
 
@@ -267,7 +329,7 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
   if (matchMedia("(forced-colors: active)").matches) {
     return;
   }
-  const kCollapsed = "rgb(30, 33, 36)"; // #1e2124, visible on the sidebar
+  const kCollapsed = "rgb(30, 33, 36)"; // #1e2124
   const kOpen = "rgb(18, 20, 22)"; // #121416
   const kAmber = "rgb(239, 163, 79)"; // #efa34f
   const background = gURLBar.querySelector(".urlbar-background");
@@ -317,6 +379,28 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
       `${name} window: the collapsed URL bar paints the preset surface`
     );
     ok(!hasAmberOutline(style), `${name} window: no outline while unfocused`);
+    // The collapsed fill matches the compact sidebar (#1e2124), so the bar
+    // needs an edge of its own, at 3:1 against both sidebars.
+    const edge = rgba(
+      style.boxShadow.match(/(?:rgba?|color)\([^)]*\)/)?.[0] ?? ""
+    );
+    ok(
+      edge && /inset/.test(style.boxShadow),
+      `${name} window: the collapsed URL bar has an inset edge (${style.boxShadow})`
+    );
+    if (edge) {
+      const painted = over(edge.rgb, edge.a, rgba(kCollapsed).rgb);
+      for (const [where, sidebar] of [
+        ["compact sidebar", [30, 33, 36]],
+        ["sidebar", [18, 20, 22]],
+      ]) {
+        Assert.greaterOrEqual(
+          contrast(painted, sidebar),
+          3,
+          `${name} window: the URL bar edge reaches 3:1 on the ${where}`
+        );
+      }
+    }
 
     gURLBar.focus();
     await TestUtils.waitForCondition(
@@ -350,4 +434,65 @@ add_task(async function test_urlbar_takes_the_preset_fill_and_outline() {
     await SpecialPowers.popPrefEnv();
   }
   await SpecialPowers.popPrefEnv();
+});
+
+add_task(async function test_surfaces_return_when_preset_is_off() {
+  if (matchMedia("(forced-colors: active)").matches) {
+    return;
+  }
+  // Light window, light space (from setup), preset off.
+  const container = document.getElementById("zen-toast-container");
+  await gZenUIManager.showToast(kToastTitle, { timeout: 1000 });
+  const toast = container.querySelector(".zen-toast");
+  isnot(
+    getComputedStyle(toast).backgroundImage,
+    "none",
+    "Without the preset the toast paints the accent gradient again"
+  );
+  isnot(
+    getComputedStyle(toast).borderTopLeftRadius,
+    "0px",
+    "Without the preset the toast is rounded again"
+  );
+  await TestUtils.waitForCondition(
+    () => !container.querySelector(".zen-toast"),
+    "The toast goes away"
+  );
+
+  await withSpaceCard(card => {
+    const background = card.querySelector(".zen-library-space-background");
+    is(
+      scheme(card),
+      card.style.colorScheme || scheme(card.parentElement),
+      "Without the preset the card takes the space's scheme again"
+    );
+    isnot(
+      getComputedStyle(background, "::after").backgroundColor,
+      kSurface,
+      "Without the preset the card paints the space again"
+    );
+    isnot(
+      getComputedStyle(card).borderTopLeftRadius,
+      "0px",
+      "Without the preset the card is rounded again"
+    );
+  });
+
+  const urlbarBackground = gURLBar.querySelector(".urlbar-background");
+  gURLBar.focus();
+  await TestUtils.waitForCondition(
+    () => gURLBar.hasAttribute("focused"),
+    "The URL bar is focused"
+  );
+  const style = getComputedStyle(urlbarBackground);
+  isnot(
+    style.outlineColor,
+    "rgb(239, 163, 79)",
+    "Without the preset the focused URL bar has no amber outline"
+  );
+  ok(
+    !/inset/.test(style.boxShadow),
+    "Without the preset the URL bar has no inset edge"
+  );
+  gURLBar.blur();
 });

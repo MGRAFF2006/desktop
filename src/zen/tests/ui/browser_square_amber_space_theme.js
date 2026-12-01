@@ -291,12 +291,20 @@ add_task(async function test_space_colours_return_when_preset_is_off() {
     await SpecialPowers.popPrefEnv();
     return;
   }
-  const wsEl = await applyTheme([[255, 0, 0]], 0.3);
+  // A space that resolves light, so the scheme checks below can only pass
+  // once the preset's dark scheme is gone.
+  const wsEl = await applyTheme([[250, 250, 240]], 0.3);
   const bgEl = gZenThemePicker.browserBackgroundElement;
   is(
     getComputedStyle(bgEl, "::after").backgroundColor,
     kAmberBackground,
     "Precondition: the preset paints the background"
+  );
+  is(wsEl.style.colorScheme, "light", "Precondition: the space resolves light");
+  is(
+    getComputedStyle(wsEl).colorScheme,
+    "dark",
+    "Precondition: the preset overrides the space scheme"
   );
 
   await SpecialPowers.pushPrefEnv({ set: [["zen.theme.square-amber", false]] });
@@ -321,17 +329,11 @@ add_task(async function test_space_colours_return_when_preset_is_off() {
     wsEl.style.getPropertyValue("--zen-primary-color"),
     "The space's accent is back"
   );
-  is(
-    wsStyle.colorScheme,
-    wsEl.style.colorScheme,
-    "The space's own scheme is back"
-  );
+  is(wsStyle.colorScheme, "light", "The space's own light scheme is back");
   is(
     getComputedStyle(document.getElementById("browser")).colorScheme,
-    document.documentElement.getAttribute("zen-should-be-dark-mode") === "true"
-      ? "dark"
-      : "light",
-    "#browser follows the space scheme again"
+    "light",
+    "#browser follows the light space again"
   );
 
   const gradient = bgEl.style
