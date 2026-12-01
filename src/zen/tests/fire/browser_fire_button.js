@@ -151,6 +151,55 @@ add_task(async function test_burn_keeps_fireproof_logins() {
   Services.perms.removeByType(FIREPROOF_PERMISSION);
 });
 
+add_task(
+  async function test_burn_from_a_selected_pinned_tab_of_a_burned_site() {
+    const keptTab = await BrowserTestUtils.openNewForegroundTab(
+      gBrowser,
+      "about:robots"
+    );
+    const pinnedTab = await BrowserTestUtils.openNewForegroundTab(
+      gBrowser,
+      BURNED_PAGE + "?selected"
+    );
+    gBrowser.pinTab(pinnedTab);
+    gBrowser.selectedTab = pinnedTab;
+
+    // Burn through the dialog, as a user would from this tab.
+    const accepted = new Promise(resolve => {
+      Services.obs.addObserver(function observer(subject) {
+        if (subject.Dialog?.args?.promptType !== "confirmEx") {
+          return;
+        }
+        Services.obs.removeObserver(observer, "common-dialog-loaded");
+        subject.document.getElementById("commonDialog").acceptDialog();
+        resolve();
+      }, "common-dialog-loaded");
+    });
+    const burned = ZenFire.confirmAndBurn(window);
+    await accepted;
+    ok(await burned, "The burn ran");
+
+    ok(pinnedTab.isConnected, "The selected pinned tab stays");
+    ok(
+      pinnedTab.hasAttribute("pending"),
+      "The selected pinned tab is unloaded"
+    );
+    ok(!pinnedTab.selected, "Another tab is selected instead");
+    const toastLabel = await TestUtils.waitForCondition(() =>
+      document.querySelector("#zen-toast-container .zen-toast label")
+    );
+    is(
+      toastLabel.getAttribute("data-l10n-id"),
+      "zen-fire-burned-toast",
+      "The toast reports a complete burn, not a partial one"
+    );
+
+    BrowserTestUtils.removeTab(keptTab);
+    gBrowser.unpinTab(pinnedTab);
+    BrowserTestUtils.removeTab(pinnedTab);
+  }
+);
+
 add_task(async function test_burn_unloads_pinned_tabs_of_burned_sites() {
   const pinnedTab = await BrowserTestUtils.openNewForegroundTab(
     gBrowser,
@@ -244,6 +293,11 @@ add_task(
       "The burned parent site loses its own cookie"
     );
     ok(result.clearedSites.includes("localhost"), "localhost was burned");
+    Assert.deepEqual(
+      result.failures,
+      [],
+      "Clearing by exact host works for every cleaner"
+    );
     Services.perms.removeByType(FIREPROOF_PERMISSION);
     Services.cookies.removeAll();
   }
