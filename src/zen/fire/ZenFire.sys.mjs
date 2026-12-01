@@ -18,7 +18,7 @@
 // 2. closes or unloads the tabs of burned sites in normal windows,
 // 3. clears cookies and site storage of each burned site that has any, and
 //    HSTS and similar per-site state of burned sites known only from history,
-// 4. removes the history of burned sites in one Places call,
+// 4. removes the history of burned sites, 250 pages per Places call,
 // 5. forgets recently closed tabs, and whole recently closed windows, that
 //    visited a burned site,
 // 6. clears caches.
@@ -54,6 +54,18 @@ const MAX_LISTED_SITES = 5;
 // so without the yield the batches can chain into one long task; with it,
 // input and painting run between batches.
 const CLEAR_BATCH_SIZE = 10;
+
+// History is removed this many pages per Places call, with a turn of the
+// event loop in between. One call for thousands of pages notifies every
+// "page-removed" listener in one go and can freeze the browser.
+const HISTORY_CHUNK_SIZE = 250;
+
+/**
+ * @returns {Promise<void>} Resolves after pending input and painting ran
+ */
+function yieldToEventLoop() {
+  return new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+}
 
 /**
  * Cleared for each burned site that has cookies or site storage. Each of these
@@ -645,7 +657,7 @@ class nsZenFire {
   async #clearSites(jobs, failures) {
     for (let i = 0; i < jobs.length; i += CLEAR_BATCH_SIZE) {
       if (i) {
-        await new Promise(resolve => Services.tm.dispatchToMainThread(resolve));
+        await yieldToEventLoop();
       }
       await Promise.all(
         jobs
@@ -823,19 +835,20 @@ class nsZenFire {
       );
       forgetSessionStorage();
 
-      // One Places call; it works in chunks. Bookmarked pages keep their
-      // bookmark.
+      // Bookmarked pages keep their bookmark.
       let historyPages = 0;
-      if (burnedPages.length) {
-        try {
-          await lazy.PlacesUtils.history.remove(
-            burnedPages.map(page => page.url)
-          );
-          historyPages = burnedPages.length;
-        } catch (error) {
-          console.error("ZenFire: could not remove history", error);
-          failures.push("history");
+      try {
+        for (let i = 0; i < burnedPages.length; i += HISTORY_CHUNK_SIZE) {
+          if (i) {
+            await yieldToEventLoop();
+          }
+          const chunk = burnedPages.slice(i, i + HISTORY_CHUNK_SIZE);
+          await lazy.PlacesUtils.history.remove(chunk.map(page => page.url));
+          historyPages += chunk.length;
         }
+      } catch (error) {
+        console.error("ZenFire: could not remove history", error);
+        failures.push("history");
       }
       try {
         this.#forgetClosedTabs(isBurned);

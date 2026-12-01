@@ -83,6 +83,7 @@ function resetEnv() {
     clearedPrincipals: [],
     tabStateCache: new Map(),
     yields: 0,
+    timeline: [],
     events: [],
   };
 }
@@ -107,7 +108,10 @@ globalThis.ChromeUtils = {
           },
         }),
         history: {
-          remove: async urls => env.removedHistory.push(...urls),
+          remove: async urls => {
+            env.timeline.push(urls.length);
+            env.removedHistory.push(...urls);
+          },
         },
       },
       PrincipalsCollector: class {
@@ -184,6 +188,7 @@ globalThis.Services = {
   tm: {
     dispatchToMainThread(callback) {
       env.yields++;
+      env.timeline.push("yield");
       env.clearedSites.push({ yield: true });
       setImmediate(callback);
     },
@@ -482,6 +487,25 @@ test("clearing hundreds of sites yields to the event loop between small batches"
     95,
     "every site is still cleared"
   );
+});
+
+test("history is removed in chunks with a yield in between", async () => {
+  resetEnv();
+  env.historyRows = Array.from({ length: 600 }, (_, i) => [
+    `https://news.com/${i}`,
+    "https://",
+    "news.com",
+  ]);
+
+  const result = await ZenFire.burn();
+
+  // Only the Places calls and the yields after the first one.
+  const history = env.timeline.slice(
+    env.timeline.findIndex(entry => typeof entry === "number")
+  );
+  assert.deepEqual(history, [250, "yield", 250, "yield", 100]);
+  assert.equal(env.removedHistory.length, 600);
+  assert.equal(result.historyPages, 600);
 });
 
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {
