@@ -315,7 +315,7 @@ export class nsZenFolder extends MozTabbrowserTabGroup {
           ? item.tabs
           : [item];
         for (const tab of itemTabs.filter(child => gBrowser.isTab(child))) {
-          gBrowser.pinTab(tab);
+          tab.ownerGlobal.gBrowser.pinTab(tab);
         }
       }
     }
