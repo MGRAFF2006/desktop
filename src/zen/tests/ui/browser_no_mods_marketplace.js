@@ -13,23 +13,25 @@ add_task(async function test_mods_runtime_and_marketplace_are_not_shipped() {
     !("@mozilla.org/zen/mods-backend;1" in Cc),
     "The native mod stylesheet loader is not registered"
   );
-  // Importing a missing module into the current global takes the parent
-  // process down, so check that the file isn't packaged by opening it.
-  Assert.throws(
-    () =>
-      NetUtil.newChannel({
-        uri: "chrome://browser/content/zen-components/ZenMods.mjs",
-        loadUsingSystemPrincipal: true,
-      }).open(),
-    /NS_ERROR_FILE_NOT_FOUND|NS_ERROR_FILE_TARGET_DOES_NOT_EXIST|NS_ERROR/,
+  // Loading a missing chrome:// file synchronously (an import into the
+  // current global, or a blocking channel open) kills the parent process in
+  // this Firefox 160 build, upstream Zen included. An async fetch rejects.
+  const fetchesOk = async url => {
+    try {
+      return (await fetch(url)).ok;
+    } catch {
+      return false;
+    }
+  };
+  Assert.ok(
+    !(await fetchesOk("chrome://browser/content/zen-components/ZenMods.mjs")),
     "The mod installer and updater are not packaged"
   );
   Assert.ok(
-    NetUtil.newChannel({
-      uri: "chrome://browser/content/zen-components/ZenCommonUtils.mjs",
-      loadUsingSystemPrincipal: true,
-    }).open(),
-    "A packaged Zen component opens the same way"
+    await fetchesOk(
+      "chrome://browser/content/zen-components/ZenCommonUtils.mjs"
+    ),
+    "A packaged Zen component loads the same way"
   );
 
   await BrowserTestUtils.withNewTab("about:preferences", async browser => {
