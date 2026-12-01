@@ -232,6 +232,30 @@ function same(actual, expected, message) {
   assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, message);
 }
 
+// Resolves lazy module getters the way Firefox does: each name is looked up
+// as an export of the module at its URL, so a name the module doesn't export
+// stays undefined here as well.
+function chromeUtilsWith(modules) {
+  const load = url => {
+    assert.ok(url in modules, `test provides ${url}`);
+    return modules[url];
+  };
+  return {
+    defineESModuleGetters(target, map) {
+      for (const [name, url] of Object.entries(map)) {
+        Object.defineProperty(target, name, {
+          get: () => load(url)[name],
+          configurable: true,
+        });
+      }
+    },
+    defineLazyGetter(target, name, getter) {
+      Object.defineProperty(target, name, { get: getter, configurable: true });
+    },
+    importESModule: load,
+  };
+}
+
 function loadModule(relativePath, globals, replacements = []) {
   let source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
   source = source.replace(/^import [\s\S]*?;\n/gm, "");
@@ -505,20 +529,20 @@ function windowHarness({ spaces = ["space-1", "active"], folder = null } = {}) {
   };
   const context = loadModule("../ZenTabSnooze.mjs", {
     nsZenDOMOperatedFeature: class {},
-    ChromeUtils: {
-      defineESModuleGetters(target) {
-        Object.assign(target, {
-          ZenTabSnoozeModel: model,
-          ZenTabSnoozeStore: {
-            add: async entries => stored.push(...entries),
-          },
-          ContextualIdentityService: {
-            getPublicIdentityFromId: id =>
-              id === 2 ? { userContextId: 2 } : null,
-          },
-        });
+    ChromeUtils: chromeUtilsWith({
+      "resource:///modules/zen/ZenTabSnoozeModel.sys.mjs": model,
+      "resource:///modules/zen/ZenTabSnoozeStore.sys.mjs": {
+        ZenTabSnoozeStore: {
+          add: async entries => stored.push(...entries),
+        },
       },
-    },
+      "resource://gre/modules/ContextualIdentityService.sys.mjs": {
+        ContextualIdentityService: {
+          getPublicIdentityFromId: id =>
+            id === 2 ? { userContextId: 2 } : null,
+        },
+      },
+    }),
     window: {},
     Services: { uuid: { generateUUID: () => "{0000-snoozed}" } },
     PrivateBrowsingUtils: { isWindowPrivate: () => false },
