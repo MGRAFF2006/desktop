@@ -40,6 +40,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   TabStateCache:
     "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
@@ -496,7 +497,9 @@ class nsZenFire {
       tab =>
         new Promise(resolve => {
           tab.addEventListener("TabClose", () => resolve(tab), { once: true });
-          window.setTimeout(() => resolve(null), TAB_CLOSE_TIMEOUT_MS);
+          // A module timer, not the window's: closing the window cancels
+          // its timers, and the tab's TabClose may then never come.
+          lazy.setTimeout(() => resolve(null), TAB_CLOSE_TIMEOUT_MS);
         })
     );
     window.gBrowser.removeTabs(tabs, {

@@ -133,6 +133,8 @@ globalThis.ChromeUtils = {
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
       CustomizableUI: { getWidget: () => env.fireWidget },
+      // Timer.sys.mjs; runs the timers sooner.
+      setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay, 5)),
       // Only the parts of TabStateCache.update the module uses.
       TabStateCache: {
         get: key => env.tabStateCache.get(key),
@@ -654,6 +656,27 @@ test("the selected pinned tab is unloaded last", async () => {
   // Unloading the selected tab moves the selection; with the other burned
   // tabs already unloaded, it can't land on one of them.
   assert.deepEqual(window.unloaded, [[other], [selected]]);
+});
+
+test("a window closed while its tab is closing doesn't hang the burn", async () => {
+  resetEnv();
+  // A Glance tab closes after an animation, so it hasn't closed yet...
+  const glance = makeTab("https://glance.com/", {
+    attributes: ["glance-id"],
+  });
+  const window = browserWindow([glance]);
+  // ...and its window closes meanwhile, which cancels the window's timers.
+  window.setTimeout = () => {};
+  env.windows = [window];
+
+  const settled = await Promise.race([
+    ZenFire.burn().then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 500)),
+  ]);
+
+  assert.ok(settled, "the burn finishes");
+  assert.equal(ZenFire.isBurning, false);
+  assert.equal(env.fireWidget.disabled, false, "the Fire button is enabled");
 });
 
 test("the Fire button is disabled while a burn runs", async () => {
