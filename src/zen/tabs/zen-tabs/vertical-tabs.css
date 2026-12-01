@@ -529,6 +529,8 @@ zen-library {
   transition: opacity 0.1s ease-in-out, transform 0.1s ease-in-out;
   opacity: 0;
   font-size: x-small;
+  /* Secondary text, see ZenThemeContrast.mjs */
+  color: color-mix(in srgb, currentColor calc(var(--toolbox-textcolor-secondary-opacity, 0.7) * 100%), transparent);
   margin: 0;
   position: absolute;
   line-height: 1.2;
@@ -543,7 +545,7 @@ zen-library {
   }
   
   .zen-tab-sublabel {
-    opacity: 0.6;
+    opacity: 1;
     transform: translateY(-6px);
   }
 }
@@ -695,7 +697,7 @@ zen-library {
           }
           
           .zen-tab-sublabel {
-            opacity: 0.6;
+            opacity: 1;
             transform: translateY(-6px);
           } 
         }
@@ -1468,7 +1470,9 @@ zen-library {
 
 #tabs-newtab-button:not([in-urlbar="true"]),
 .zen-current-workspace-indicator-name {
-  color: color-mix(in srgb, currentColor 70%, transparent);
+  /* Secondary text: the share is computed per space so it stays at WCAG AA,
+   * see ZenThemeContrast.mjs */
+  color: color-mix(in srgb, currentColor calc(var(--toolbox-textcolor-secondary-opacity, 0.7) * 100%), transparent);
 }
 
 @media (-moz-pref("zen.theme.hide-tab-throbber")) {

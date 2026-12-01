@@ -392,9 +392,13 @@ zen-workspace {
 
   contain: size layout;
 
-  --tab-background-color-selected: light-dark(
-    color-mix(in srgb, rgba(255, 255, 255, 0.8) 98%, var(--zen-primary-color)),
-    color-mix(in srgb, rgba(255, 255, 255, 0.18) 95%, var(--zen-primary-color))
+  /* Keep the default in sync with kSelectionOverlay in ZenThemeContrast.mjs */
+  --tab-background-color-selected: var(
+    --zen-selected-tab-surface,
+    light-dark(
+      color-mix(in srgb, rgba(255, 255, 255, 0.8) 98%, var(--zen-primary-color)),
+      color-mix(in srgb, rgba(255, 255, 255, 0.18) 95%, var(--zen-primary-color))
+    )
   ) !important;
   --tab-box-shadow-selected: 0 0.8px 1.5px 0px light-dark(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.05)) !important;
   --tab-text-color-selected: var(--tab-text-colorr) !important;
