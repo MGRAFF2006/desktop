@@ -536,13 +536,18 @@ body,
     /* Spaces paint their own gradient, text colour and scheme on these
      * elements (inline styles and the light/dark scheme includes), and an
      * element's own value beats one inherited from :root. Popups, the
-     * expanded URL bar and toasts take the window scheme the same way. */
+     * expanded URL bar and toasts take the window scheme the same way.
+     * A web <select> dropdown that Firefox paints with the page's own
+     * colours ([customoptionstyling], set when the page styles the select's
+     * colour or background) keeps the page's scheme: a transparent page
+     * background shows the dropdown's -moz-Combobox fill, which must stay
+     * light under the page's dark text. */
     #browser,
     zen-workspace,
     #zen-browser-background,
     #zen-toolbar-background,
     panel,
-    menupopup,
+    menupopup:not(#ContentSelectDropdown > [customoptionstyling]),
     #urlbar[breakout-extend],
     #zen-toast-container,
     .zen-library-space,
