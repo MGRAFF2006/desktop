@@ -644,10 +644,27 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
       insertAfter: !canInsertBefore ? triggerTab?.group : null,
       insertBefore: canInsertBefore ? triggerTab : null,
       renameFolder: true,
-      // Grouping ordinary tabs makes an ordinary folder without pinning them.
-      // An empty toolbar folder stays pinned, as upstream.
-      inheritPinned: !isFromToolbar,
+      // The folder belongs to the section the menu was opened in; grouping
+      // never changes the tabs' own pin state.
+      pinned: isFromToolbar
+        ? this.isPinnedArea(contextMenu.triggerNode)
+        : gBrowser.zenIsInPinnedSection(
+            triggerTab ?? TabContextMenu.contextTab
+          ),
     });
+  }
+
+  /**
+   * Whether a node in the tab strip lies in the pinned or Essentials area.
+   * Everything else (ordinary tabs, the empty space below them) is ordinary.
+   *
+   * @param {Node} node
+   * @returns {boolean}
+   */
+  isPinnedArea(node) {
+    return !!node?.closest?.(
+      ".zen-workspace-pinned-tabs-section, .zen-essentials-container, #zen-essentials"
+    );
   }
 
   async #convertFolderToSpace(folder) {
@@ -771,16 +788,12 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
   /**
    * Creates a folder holding the given tabs.
    *
-   * Without `pinned` or `inheritPinned` this keeps the upstream contract: a
-   * pinned folder whose tabs are all pinned. An explicit `pinned` only sets
-   * the folder's own marker and keeps each tab's flag. `inheritPinned`
-   * follows the anchor's folder, or else the input tabs, and also keeps each
-   * tab's flag; it is how ordinary folders are made from ordinary tabs.
+   * Without `pinned` this keeps the upstream contract: a pinned folder whose
+   * tabs are all pinned. An explicit `pinned` only sets the folder's own
+   * marker and keeps each tab's flag; ordinary folders use `pinned: false`.
    */
   createFolder(tabs = [], options = {}) {
-    const keepsTabPinState =
-      options.pinned !== undefined || !!options.inheritPinned;
-    if (!keepsTabPinState) {
+    if (options.pinned === undefined) {
       for (const tab of tabs.filter(Boolean)) {
         gBrowser.pinTab(tab);
       }
@@ -794,14 +807,7 @@ class nsZenFolders extends nsZenDOMOperatedFeature {
           )
       ),
     ];
-    const anchor = options.insertAfter || options.insertBefore;
-    const inheritsPinned = options.inheritPinned && !options.isLiveFolder;
-    const pinned =
-      options.pinned ??
-      (inheritsPinned
-        ? (anchor?.group?.pinned ??
-          (!!filteredTabs.length && filteredTabs.every(tab => tab.pinned)))
-        : true);
+    const pinned = options.pinned ?? true;
     options = { ...options, pinned };
     const workspace = gZenWorkspaces.workspaceElement(
       options.workspaceId || gZenWorkspaces.activeWorkspace

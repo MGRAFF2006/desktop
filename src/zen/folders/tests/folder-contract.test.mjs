@@ -72,7 +72,7 @@ test("ordinary grouping creates an unpinned anchor without pinning input tabs", 
   };
   folders.updateFolderIcon = () => {};
   assert.equal(
-    folders.createFolder([tab, tab, null], { inheritPinned: true }),
+    folders.createFolder([tab, tab, null], { pinned: false }),
     folder
   );
   assert.deepEqual(calls, [folder]);
