@@ -193,7 +193,7 @@ zen-fire-confirm-accept = Burn Data
 zen-fire-confirm-message =
     For every site that isn’t fireproof, this clears:
     • Cookies and site data, so you’ll be signed out
-    • Browsing history and recently closed tabs
+    • Browsing history and recently closed tabs, and any recently closed window that includes one of these sites, with all its tabs
     • { $closeCount ->
         [0] No open tabs need to close
         [one] 1 open tab, which closes without saving changes
@@ -211,7 +211,7 @@ zen-fire-confirm-message =
         [0] Fireproof sites: none yet. Mark a site fireproof in its site panel.
        *[other] Fireproof sites’ own cookies, site data and history: { $fireproofSites }
     }
-      If a site signs you in through another site, such as a Microsoft or Google sign-in page, mark that site fireproof too.
+      If a site signs you in through another site, such as a Microsoft or Google sign-in page, mark the sign-in site fireproof too.
     • Passwords, bookmarks, downloads, form history, site permissions and Firefox Sync
     • Tabs, cookies and site data in private windows
 
@@ -230,4 +230,4 @@ zen-site-fireproof = Fire button
 zen-site-fireproof-toggle =
     .label = Fireproof this site
 zen-site-fireproof-description-off = Burning data signs you out of { $site }.
-zen-site-fireproof-description-on = Burning data keeps the cookies and site data of { $site }. If it signs you in through another site, mark that site fireproof too.
+zen-site-fireproof-description-on = Burning data keeps the cookies and site data of { $site }. If it signs you in through another site, mark the sign-in site fireproof too.

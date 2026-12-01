@@ -641,6 +641,21 @@ test("if history can't be read again after the tabs close, the first read is use
   assert.deepEqual(result.failures, []);
 });
 
+test("the selected pinned tab is unloaded last", async () => {
+  resetEnv();
+  const selected = makeTab("https://a.com/", { pinned: true });
+  const other = makeTab("https://b.com/", { pinned: true });
+  const window = browserWindow([selected, other]);
+  window.gBrowser.selectedTab = selected;
+  env.windows = [window];
+
+  await ZenFire.burn();
+
+  // Unloading the selected tab moves the selection; with the other burned
+  // tabs already unloaded, it can't land on one of them.
+  assert.deepEqual(window.unloaded, [[other], [selected]]);
+});
+
 test("the Fire button is disabled while a burn runs", async () => {
   resetEnv();
   let duringBurn = null;

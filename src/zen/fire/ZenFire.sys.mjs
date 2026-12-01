@@ -531,12 +531,15 @@ class nsZenFire {
         for (const tab of close) {
           closedSites.add(this.#describeTab(tab).site);
         }
-        // Close the selected tab last. Closing it earlier would select, and
-        // so load, another tab that is about to close.
+        // Close and unload the selected tab last. Doing it earlier would
+        // move the selection to another tab that is about to close (and
+        // load it) or to be unloaded.
         const selected = window.gBrowser.selectedTab;
-        if (close.includes(selected)) {
-          close.splice(close.indexOf(selected), 1);
-          close.push(selected);
+        for (const list of [close, unload]) {
+          if (list.includes(selected)) {
+            list.splice(list.indexOf(selected), 1);
+            list.push(selected);
+          }
         }
         for (let i = 0; i < close.length; i += TAB_CLOSE_BATCH_SIZE) {
           if (i) {
@@ -712,6 +715,8 @@ class nsZenFire {
    *   Sites with the flags to clear. With `principals`, the site is cleared
    *   by its exact hosts.
    * @param {string[]} failures - Sites that fail are added here
+   * @param {number} batchSize - How many sites are cleared between two
+   *   yields to the event loop
    */
   async #clearSites(jobs, failures, batchSize) {
     for (let i = 0; i < jobs.length; i += batchSize) {
