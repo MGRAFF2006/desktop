@@ -15,6 +15,9 @@ const { PlacesUtils } = ChromeUtils.importESModule(
 const { SessionStore } = ChromeUtils.importESModule(
   "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs"
 );
+const { PromptTestUtils } = ChromeUtils.importESModule(
+  "resource://testing-common/PromptTestUtils.sys.mjs"
+);
 const { TabStateFlusher } = ChromeUtils.importESModule(
   "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs"
 );
@@ -406,6 +409,74 @@ add_task(async function test_fire_button_moved_mid_burn_gets_its_label_back() {
     );
   } finally {
     CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  }
+});
+
+add_task(async function test_burn_waits_for_a_leave_page_prompt() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.require_user_interaction_for_beforeunload", false]],
+  });
+  try {
+    // Leave (button 0) unloads the tab; Stay (button 1) keeps it loaded.
+    for (const [answer, button] of [
+      ["leave", 0],
+      ["stay", 1],
+    ]) {
+      const pinned = await BrowserTestUtils.openNewForegroundTab(
+        gBrowser,
+        BURNED_PAGE + "?draft-" + answer
+      );
+      gBrowser.pinTab(pinned);
+      // A web app with an unsaved draft.
+      await SpecialPowers.spawn(pinned.linkedBrowser, [], () => {
+        content.addEventListener("beforeunload", event => {
+          event.preventDefault();
+          event.returnValue = "";
+        });
+      });
+      await TestUtils.waitForCondition(
+        () => pinned.linkedBrowser.hasBeforeUnload,
+        "The page asks before unloading"
+      );
+      const otherTab = await BrowserTestUtils.openNewForegroundTab(
+        gBrowser,
+        "about:robots"
+      );
+      try {
+        const prompt = PromptTestUtils.waitForPrompt(pinned.linkedBrowser, {
+          modalType: Services.prompt.MODAL_TYPE_CONTENT,
+          promptType: "confirmEx",
+        });
+        let finished = false;
+        const burn = ZenFire.burn().then(result => {
+          finished = true;
+          return result;
+        });
+        const dialog = await prompt;
+        // The user takes longer than a couple of seconds to decide.
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        ok(!finished, `${answer}: the burn waits for the answer`);
+        await PromptTestUtils.handlePrompt(dialog, { buttonNumClick: button });
+        const result = await burn;
+
+        if (answer === "leave") {
+          ok(pinned.hasAttribute("pending"), "Leave: the tab is unloaded");
+          Assert.deepEqual(result.failures, [], "Leave: a complete burn");
+        } else {
+          ok(!pinned.hasAttribute("pending"), "Stay: the tab stays loaded");
+          ok(
+            result.failures.includes("tabs"),
+            "Stay: the burn says it is partial"
+          );
+        }
+      } finally {
+        BrowserTestUtils.removeTab(otherTab);
+        gBrowser.unpinTab(pinned);
+        BrowserTestUtils.removeTab(pinned, { skipPermitUnload: true });
+      }
+    }
+  } finally {
+    await SpecialPowers.popPrefEnv();
   }
 });
 
