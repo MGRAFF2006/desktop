@@ -126,7 +126,6 @@ test("only ordinary pages can be snoozed and reopened from disk", () => {
     "https://example.com/a?b#c",
     "http://localhost:8080/",
     "file:///home/user/notes.html",
-    "about:preferences",
   ]) {
     assert.equal(isSnoozableURL(url), true, url);
   }
@@ -136,6 +135,8 @@ test("only ordinary pages can be snoozed and reopened from disk", () => {
     "about:blank",
     "about:newtab",
     "about:home",
+    "about:preferences",
+    "about:config",
     "javascript:alert(1)",
     "data:text/html,hi",
     "chrome://browser/content/browser.xhtml",
@@ -249,6 +250,7 @@ function storeHarness({ file, writeFails = false } = {}) {
   const notifications = [];
   const timers = [];
   const windows = [];
+  const startup = { shuttingDown: false };
   const context = loadModule(
     "../ZenTabSnoozeStore.sys.mjs",
     {
@@ -298,6 +300,7 @@ function storeHarness({ file, writeFails = false } = {}) {
         },
       },
       Services: {
+        startup,
         obs: {
           addObserver() {},
           notifyObservers: (_subject, topic) => notifications.push(topic),
@@ -316,7 +319,12 @@ function storeHarness({ file, writeFails = false } = {}) {
     notifications,
     timers,
     windows,
+    startup,
   };
+}
+
+function settle() {
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 function fakeWindow({ synced = true, isPrivate = false, reopen } = {}) {
@@ -413,6 +421,43 @@ test("overdue tabs reopen in a ready synced window once one exists", async () =>
   same(
     harness.writes.at(-1).data.tabs.map(item => item.id),
     ["future", "saved"]
+  );
+});
+
+test("due tabs that cannot reopen yet are retried later, not in a loop", async () => {
+  const harness = storeHarness({
+    file: { version: 1, tabs: [entry({ id: "due", wakeAt: 5 })] },
+  });
+  harness.store.windowReady();
+  await settle();
+  same(
+    harness.timers,
+    [0, 10 * 60 * 1000],
+    "tried at once on load, then retried in ten minutes instead of at once"
+  );
+
+  const win = fakeWindow();
+  harness.windows.push(win);
+  harness.store.windowReady();
+  await settle();
+  await settle();
+  same(win.restored, [{ ids: ["due"], options: { select: false } }]);
+  same(await harness.store.getEntries(), []);
+});
+
+test("nothing wakes while the application shuts down", async () => {
+  const harness = storeHarness({
+    file: { version: 1, tabs: [entry({ id: "due", wakeAt: 5 })] },
+  });
+  const win = fakeWindow();
+  harness.windows.push(win);
+  harness.startup.shuttingDown = true;
+  harness.store.windowReady();
+  await settle();
+  same(win.restored, []);
+  same(
+    (await harness.store.getEntries()).map(item => item.id),
+    ["due"]
   );
 });
 
@@ -556,6 +601,21 @@ test("a folder that moved to another space is not reused", () => {
   };
   const harness = windowHarness({ folder });
   same(harness.snooze.restoreEntries([entry({ folderId: "folder-1" })]), ["a"]);
+});
+
+test("a tab that opened but could not be placed counts as reopened", () => {
+  const harness = windowHarness();
+  harness.gBrowser.pinTab = () => {
+    throw new Error("broken");
+  };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    same(harness.snooze.restoreEntries([entry({ pinned: true })]), ["a"]);
+  } finally {
+    console.error = originalError;
+  }
+  assert.equal(harness.tabs.length, 1, "it is not opened again later");
 });
 
 test("a tab that fails to open stays snoozed", () => {

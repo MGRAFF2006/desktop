@@ -13,8 +13,9 @@ const EVENING_HOUR = 18;
 const SATURDAY = 6;
 const MONDAY = 1;
 
-const SNOOZABLE_PROTOCOLS = ["http:", "https:", "file:", "about:"];
-const NOT_SNOOZABLE_URLS = ["about:blank", "about:newtab", "about:home"];
+// Only web pages and local files: about: pages include privileged ones
+// (about:config, about:debugging) that must not be reopened from a file.
+const SNOOZABLE_PROTOCOLS = ["http:", "https:", "file:"];
 
 function atLocalTime(date, daysAhead, hour) {
   const result = new Date(date);
@@ -112,13 +113,7 @@ export function isSnoozableURL(url) {
   } catch {
     return false;
   }
-  if (!SNOOZABLE_PROTOCOLS.includes(parsed.protocol)) {
-    return false;
-  }
-  if (parsed.protocol === "about:") {
-    return !NOT_SNOOZABLE_URLS.includes(url.split(/[?#]/)[0]);
-  }
-  return true;
+  return SNOOZABLE_PROTOCOLS.includes(parsed.protocol);
 }
 
 function cleanIcon(icon) {

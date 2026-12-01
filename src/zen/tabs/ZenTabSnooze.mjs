@@ -26,6 +26,9 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
 
   #timeFormat = null;
   #dayTimeFormat = null;
+  // Tabs waiting for their snooze to be saved, so a second request for the
+  // same tab doesn't store it twice.
+  #snoozing = new WeakSet();
 
   init() {
     this.#insertContextMenu();
@@ -57,13 +60,36 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
   canSnooze(tab) {
     return (
       !this.isPrivateWindow &&
+      // Unsynced and popup windows can't show the snoozed tabs either.
+      !gZenWorkspaces.privateWindowOrDisabled &&
       !!tab &&
       !tab.closing &&
+      !this.#snoozing.has(tab) &&
       !tab.hasAttribute("zen-essential") &&
       !tab.hasAttribute("zen-empty-tab") &&
       !tab.hasAttribute("zen-glance-tab") &&
-      lazy.ZenTabSnoozeModel.isSnoozableURL(tab.linkedBrowser?.currentURI?.spec)
+      lazy.ZenTabSnoozeModel.isSnoozableURL(this.#urlOf(tab))
     );
+  }
+
+  /**
+   * The page a tab shows. A tab restored but not loaded yet reports
+   * about:blank, so its address comes from the session instead.
+   *
+   * @param {MozTabbrowserTab} tab
+   * @returns {string|undefined}
+   */
+  #urlOf(tab) {
+    const url = tab.linkedBrowser?.currentURI?.spec;
+    if (url !== "about:blank" || !tab.hasAttribute("pending")) {
+      return url;
+    }
+    try {
+      const state = JSON.parse(SessionStore.getTabState(tab));
+      return state.entries[state.index - 1]?.url ?? url;
+    } catch {
+      return url;
+    }
   }
 
   /**
@@ -72,10 +98,12 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
    *
    * @param {MozTabbrowserTab[]} tabs
    * @param {string} presetId - A preset from ZenTabSnoozeModel.snoozePresets().
+   * @param {number|null} [wakeAt] - The time the menu showed for the preset;
+   *   computed now when not given.
    */
-  async snoozeTabs(tabs, presetId) {
+  async snoozeTabs(tabs, presetId, wakeAt = undefined) {
     const now = Date.now();
-    const wakeAt = lazy.ZenTabSnoozeModel.wakeTimeForPreset(
+    wakeAt ??= lazy.ZenTabSnoozeModel.wakeTimeForPreset(
       presetId,
       new Date(now)
     );
@@ -84,12 +112,19 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       return;
     }
     const entries = tabs.map(tab => this.#entryFor(tab, wakeAt, now));
+    for (const tab of tabs) {
+      this.#snoozing.add(tab);
+    }
     try {
       await lazy.ZenTabSnoozeStore.add(entries);
     } catch (error) {
       console.error("ZenTabSnooze: could not save snoozed tabs", error);
       gZenUIManager.showToast("zen-tab-snooze-failed-toast");
       return;
+    } finally {
+      for (const tab of tabs) {
+        this.#snoozing.delete(tab);
+      }
     }
     // Snoozed tabs come back through the Library, not "Reopen Closed Tab".
     gBrowser.removeTabs(
@@ -111,7 +146,7 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     const folder = tab.group?.isZenFolder ? tab.group : null;
     return {
       id: Services.uuid.generateUUID().toString().slice(1, -1),
-      url: tab.linkedBrowser.currentURI.spec,
+      url: this.#urlOf(tab),
       title: tab.label,
       icon: gBrowser.getIcon(tab) || null,
       workspaceId: tab.getAttribute("zen-workspace-id") || null,
@@ -181,6 +216,17 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     if (!tab) {
       return null;
     }
+    try {
+      this.#placeRestoredTab(tab, entry);
+    } catch (error) {
+      // The tab exists, so it counts as reopened; it just stays where
+      // it was opened instead of being reopened again on the next try.
+      console.error("ZenTabSnooze: could not place", entry.url, error);
+    }
+    return tab;
+  }
+
+  #placeRestoredTab(tab, entry) {
     if (entry.icon) {
       gBrowser.setIcon(tab, entry.icon);
     }
@@ -204,7 +250,6 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
         folder.addTabs([tab]);
       }
     }
-    return tab;
   }
 
   /** Opens the Library on the list of snoozed tabs. */
@@ -275,9 +320,13 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     const popup = document.getElementById("context_zenSnoozeTabPopup");
     popup.addEventListener("popupshowing", () => this.#fillPresetMenu(popup));
     popup.addEventListener("command", event => {
-      const presetId = event.target.dataset.preset;
-      if (presetId) {
-        this.snoozeTabs(this.#contextTabs(), presetId);
+      const { preset, wakeAt } = event.target.dataset;
+      if (preset) {
+        this.snoozeTabs(
+          this.#contextTabs(),
+          preset,
+          wakeAt ? Number(wakeAt) : null
+        );
       }
     });
   }
@@ -299,6 +348,9 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       }
       const item = document.createXULElement("menuitem");
       item.dataset.preset = preset.id;
+      // Snooze until the time the label shows, even if the menu stays open
+      // past a preset's cut-off.
+      item.dataset.wakeAt = preset.wakeAt ?? "";
       document.l10n.setAttributes(
         item,
         `tab-context-zen-snooze-${preset.id}`,

@@ -82,7 +82,9 @@ export class ZenLibrarySnoozedSection extends ZenLibrarySearchSection {
   #wake(entry, select) {
     if (select) {
       lazy.ZenTabSnoozeStore.wake([entry.id], { window, select });
-      this.library.constructor.toggle();
+      // Opening the tab may already have started closing the library;
+      // close() is safe to repeat, while toggle() would open it again.
+      this.library.constructor.close();
       return;
     }
     // Opening a tab closes the library unless it is told to stay.

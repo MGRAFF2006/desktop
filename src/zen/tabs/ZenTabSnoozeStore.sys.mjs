@@ -38,6 +38,9 @@ class nsZenTabSnoozeStore {
   #loading = null;
   #writing = Promise.resolve();
   #timer = null;
+  // Set when due tabs could not be reopened (no ready window, or opening
+  // failed), so the timer retries later instead of firing again at once.
+  #retryLater = false;
 
   get path() {
     return PathUtils.join(PathUtils.profileDir, FILE_NAME);
@@ -98,6 +101,7 @@ class nsZenTabSnoozeStore {
     await this.init();
     const valid = entries.map(cleanEntry).filter(Boolean);
     this.#entries = [...this.#entries, ...valid];
+    this.#retryLater = false;
     try {
       await this.#changed();
     } catch (error) {
@@ -153,11 +157,20 @@ class nsZenTabSnoozeStore {
     this.#entries = this.#entries.filter(
       entry => !reopenedIds.includes(entry.id)
     );
-    await this.#changed();
+    try {
+      await this.#changed();
+    } catch (error) {
+      // The tabs are open and gone from the list; the next save catches up.
+      console.error("ZenTabSnooze: could not save snoozed tabs", error);
+    }
     return true;
   }
 
   async #wakeDueTabs() {
+    if (Services.startup.shuttingDown) {
+      // A tab opened now would miss the session's last save and be lost.
+      return;
+    }
     const due = dueEntries(this.#entries, Date.now());
     if (due.length) {
       try {
@@ -166,6 +179,7 @@ class nsZenTabSnoozeStore {
         console.error("ZenTabSnooze: could not reopen snoozed tabs", error);
       }
     }
+    this.#retryLater = dueEntries(this.#entries, Date.now()).length > 0;
     this.#schedule();
   }
 
@@ -199,7 +213,11 @@ class nsZenTabSnoozeStore {
     if (next === null) {
       return;
     }
-    const delay = Math.min(Math.max(next - Date.now(), 0), MAX_TIMER_DELAY_MS);
+    let delay = Math.min(Math.max(next - Date.now(), 0), MAX_TIMER_DELAY_MS);
+    if (delay === 0 && this.#retryLater) {
+      // A window becoming ready or the computer waking retries sooner.
+      delay = MAX_TIMER_DELAY_MS;
+    }
     this.#timer = lazy.setTimeout(() => {
       this.#timer = null;
       this.#wakeDueTabs();
