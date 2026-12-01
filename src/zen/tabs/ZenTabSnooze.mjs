@@ -430,8 +430,17 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
     });
   }
 
+  /**
+   * The tabs the open tab context menu is for. Our popupshowing listener is
+   * added before Firefox's, so TabContextMenu.contextTab is still the tab of
+   * the previous menu then; find the tab the way updateContextMenu() does.
+   *
+   * @returns {MozTabbrowserTab[]}
+   */
   #contextTabs() {
-    const contextTab = TabContextMenu.contextTab;
+    const trigger = document.getElementById("tabContextMenu").triggerNode;
+    const contextTab =
+      trigger?.tab || trigger?.closest?.("tab") || gBrowser.selectedTab;
     if (!contextTab) {
       return [];
     }

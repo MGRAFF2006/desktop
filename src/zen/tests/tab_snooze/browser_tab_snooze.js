@@ -142,6 +142,30 @@ add_task(async function test_the_tab_menu_offers_presets_and_save_for_later() {
   await forgetAllSnoozedTabs();
 });
 
+add_task(async function test_the_menu_follows_the_tab_it_is_opened_on() {
+  const page = await openPage();
+  const about = BrowserTestUtils.addTab(gBrowser, "about:robots");
+  await BrowserTestUtils.browserLoaded(about.linkedBrowser);
+  const menu = document.getElementById("context_zenSnoozeTab");
+  for (const [tab, offered] of [
+    [page, true],
+    [about, false],
+    [page, true],
+  ]) {
+    const tabMenu = await openTabMenu(tab);
+    Assert.equal(
+      !menu.hasAttribute("disabled"),
+      offered,
+      `Snooze is ${offered ? "offered" : "disabled"} for ${tab.linkedBrowser.currentURI.spec}`
+    );
+    const hidden = BrowserTestUtils.waitForEvent(tabMenu, "popuphidden");
+    tabMenu.hidePopup();
+    await hidden;
+  }
+  BrowserTestUtils.removeTab(about);
+  BrowserTestUtils.removeTab(page);
+});
+
 add_task(async function test_multiselected_tabs_are_snoozed_together() {
   await forgetAllSnoozedTabs();
   const first = await openPage(`${PAGE}?first`);
