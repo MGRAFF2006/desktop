@@ -7,6 +7,8 @@ import {
   prefersLightText,
   readableScheme,
   readableTextColor,
+  secondaryTextOpacity,
+  selectedTabSurface,
 } from "resource:///modules/zen/ZenThemeContrast.mjs";
 
 const kMinLayerAlpha = 0.2;
@@ -1951,18 +1953,40 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     return `rgb(${r}, ${g}, ${b})`;
   }
 
-  // The toolbar text colour as a style map, for the window, space elements
-  // and library previews alike. It is the accent-tinted text Zen prefers,
-  // made more opaque and less tinted only as far as needed for WCAG AA
-  // against every background.
-  toolbarTextStyles(accentColor, isDarkMode, backgrounds) {
+  // The toolbar text colours and selected-tab surface as a style map, for the
+  // window, space elements and library previews alike. The text is the
+  // accent-tinted text Zen prefers, made more opaque and less tinted only as
+  // far as needed for WCAG AA against every background. The selected tab is
+  // shaded instead of lightened where lightening would break AA, and
+  // secondary text is dimmed only as far as AA allows on all of these.
+  toolbarTextStyles(accentColor, isDarkMode, backgrounds, primaryColor) {
     const { rgb, opacity } = readableTextColor(accentColor, backgrounds, {
       light: isDarkMode,
       tint: kTextTint,
       opacity: kTextOpacity,
     });
+    const primary = primaryColor
+      .match(/[\d.]+/g)
+      .slice(0, 3)
+      .map(Number);
+    const selection = selectedTabSurface(rgb, opacity, backgrounds, {
+      light: isDarkMode,
+      primary,
+    });
+    const secondaryOpacity = secondaryTextOpacity(rgb, opacity, [
+      ...backgrounds,
+      ...selection.surfaces,
+    ]);
     const [r, g, b] = rgb;
-    return { "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${opacity})` };
+    return {
+      "--toolbox-textcolor": `rgba(${r}, ${g}, ${b}, ${opacity})`,
+      "--toolbox-textcolor-secondary": `rgba(${r}, ${g}, ${b}, ${secondaryOpacity})`,
+      // `initial` leaves the CSS default surface in place.
+      "--zen-selected-tab-surface":
+        selection.shade === null
+          ? "initial"
+          : `rgba(0, 0, 0, ${selection.shade})`,
+    };
   }
 
   getMostDominantColor(allColors) {
@@ -2260,15 +2284,17 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
             }
           }
 
-          docElement.style.setProperty(
-            "--zen-primary-color",
-            this.getAccentColorForUI(dominantColor, isDarkMode)
+          const primaryColor = this.getAccentColorForUI(
+            dominantColor,
+            isDarkMode
           );
+          docElement.style.setProperty("--zen-primary-color", primaryColor);
           for (const [property, value] of Object.entries(
             browser.gZenThemePicker.toolbarTextStyles(
               dominantColor,
               isDarkMode,
-              textBackgrounds
+              textBackgrounds,
+              primaryColor
             )
           )) {
             docElement.style.setProperty(property, value);
@@ -2583,7 +2609,12 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
     }
     const primaryColor = this.getAccentColorForUI(dominantColor, isDarkMode);
     const paletteStyles = {
-      ...this.toolbarTextStyles(dominantColor, isDarkMode, textBackgrounds),
+      ...this.toolbarTextStyles(
+        dominantColor,
+        isDarkMode,
+        textBackgrounds,
+        primaryColor
+      ),
       "--zen-primary-color": primaryColor,
     };
     const rendered = {

@@ -69,16 +69,31 @@ add_task(async function test_SidebarTextReachesAAOnEveryScheme() {
         const backgrounds = picker.toolbarTextBackgrounds(
           workspace.theme.gradientColors
         );
+        const [secondary, secondaryAlpha] = rgba(
+          rendered.paletteStyles["--toolbox-textcolor-secondary"]
+        );
+        Assert.deepEqual(secondary, text, `${name}: secondary is the same hue`);
+        Assert.lessOrEqual(
+          secondaryAlpha,
+          alpha,
+          `${name}: secondary is dimmer`
+        );
+        const shade = rendered.paletteStyles["--zen-selected-tab-surface"];
+        const shadeAlpha = shade === "initial" ? 0 : rgba(shade)[1];
         for (const background of backgrounds) {
-          const paintedText = text.map(
-            (c, i) => c * alpha + background[i] * (1 - alpha)
-          );
-          const ratio = contrastRatio(paintedText, background);
-          Assert.greaterOrEqual(
-            ratio,
-            4.5,
-            `${name} (scheme ${scheme}): text ${text}/${alpha} on ${background}`
-          );
+          const shaded = background.map(c => c * (1 - shadeAlpha));
+          for (const [label, color, a, surface] of [
+            ["text", text, alpha, background],
+            ["secondary text", secondary, secondaryAlpha, background],
+            ["text on a shaded selected tab", text, alpha, shaded],
+          ]) {
+            const painted = color.map((c, i) => c * a + surface[i] * (1 - a));
+            Assert.greaterOrEqual(
+              contrastRatio(painted, surface),
+              4.5,
+              `${name} (scheme ${scheme}): ${label} ${color}/${a} on ${surface}`
+            );
+          }
         }
         picker.invalidateGradientCache(workspace.uuid);
       }

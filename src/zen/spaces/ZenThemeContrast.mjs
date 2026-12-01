@@ -151,3 +151,138 @@ export function readableScheme(
   });
   return other.contrast >= minContrast ? !preferLight : preferLight;
 }
+
+// Secondary text (the space name, the New Tab button, tab sublabels) is the
+// primary text drawn at this share of its opacity, as far as contrast allows.
+const kSecondaryTextScale = 0.7;
+
+// Secondary text is dimmed down to its limit, where compositing to 8-bit
+// colour can cost about 0.01 of contrast, so it keeps this much in hand.
+const kSecondaryTextMargin = 0.05;
+
+/**
+ * The opacity for secondary text. It is the primary text colour, dimmed to
+ * `scale` of the primary opacity where that still reaches `minContrast`, and
+ * only as much stronger as needed elsewhere, with a small margin for
+ * rendering. Where the primary text is itself at the limit, secondary text
+ * matches it.
+ *
+ * @param {number[]} text - The primary text colour.
+ * @param {number} opacity - The primary text opacity.
+ * @param {number[][]} backgrounds - Every colour the text may be drawn on.
+ * @param {object} [style] - `scale` and `minContrast`.
+ * @returns {number}
+ */
+export function secondaryTextOpacity(
+  text,
+  opacity,
+  backgrounds,
+  {
+    scale = kSecondaryTextScale,
+    minContrast = kMinTextContrast + kSecondaryTextMargin,
+  } = {}
+) {
+  const full = Math.round(opacity * 1000);
+  for (let permille = Math.round(full * scale); permille < full; permille++) {
+    if (worstContrast(text, permille / 1000, backgrounds) >= minContrast) {
+      return permille / 1000;
+    }
+  }
+  return opacity;
+}
+
+// The selected tab's default surface, as zen-workspaces.css draws it with
+// --tab-background-color-selected: translucent white mixed with the space's
+// primary colour. Keep these in sync with that rule.
+const kSelectionOverlay = {
+  lightText: { alpha: 0.18, share: 0.95 },
+  darkText: { alpha: 0.8, share: 0.98 },
+};
+
+// WCAG 2.x non-text contrast, sought between a shaded selected tab and the
+// gradient around it, but never with more than kMaxSelectionShade of black.
+const kMinSelectionContrast = 3;
+const kMaxSelectionShade = 0.5;
+
+/**
+ * The default selected-tab overlay, i.e. what `color-mix(in srgb, white at
+ * alpha share%, primary)` resolves to.
+ *
+ * @param {number[]} primary - The space's primary colour.
+ * @param {boolean} lightText - Whether the text on it is light.
+ * @returns {{rgb: number[], alpha: number}}
+ */
+export function defaultSelectionOverlay(primary, lightText) {
+  const { alpha, share } = lightText
+    ? kSelectionOverlay.lightText
+    : kSelectionOverlay.darkText;
+  const mixedAlpha = alpha * share + (1 - share);
+  return {
+    rgb: primary.map(
+      channel => (255 * alpha * share + channel * (1 - share)) / mixedAlpha
+    ),
+    alpha: mixedAlpha,
+  };
+}
+
+/**
+ * The selected tab's surface. Behind dark text the default white overlay only
+ * adds contrast, so it stays. Behind light text it stays where the text still
+ * reaches `minContrast` on it. Otherwise the tab is shaded with black instead:
+ * enough for the text to reach `minContrast`, and enough for the selection to
+ * stand out at kMinSelectionContrast where kMaxSelectionShade allows it.
+ *
+ * @param {number[]} text - The primary text colour.
+ * @param {number} opacity - The primary text opacity.
+ * @param {number[][]} backgrounds - Every colour the tab may be drawn on.
+ * @param {object} style - `light` (light text), `primary` and `minContrast`.
+ * @returns {{shade: ?number, surfaces: number[][]}} `shade` is the black
+ *   overlay's alpha, or null for the default surface; `surfaces` are the
+ *   resulting colours over each background.
+ */
+export function selectedTabSurface(
+  text,
+  opacity,
+  backgrounds,
+  { light, primary, minContrast = kMinTextContrast }
+) {
+  const overlay = defaultSelectionOverlay(primary, light);
+  const lightened = backgrounds.map(background =>
+    composite(overlay.rgb, overlay.alpha, background)
+  );
+  if (!light || worstContrast(text, opacity, lightened) >= minContrast) {
+    return { shade: null, surfaces: lightened };
+  }
+  let textShade = null;
+  let separationShade = null;
+  for (let percent = 1; percent <= 100; percent++) {
+    const shade = percent / 100;
+    const shaded = backgrounds.map(background =>
+      composite(kBlack, shade, background)
+    );
+    if (
+      textShade === null &&
+      worstContrast(text, opacity, shaded) >= minContrast
+    ) {
+      textShade = shade;
+    }
+    if (
+      separationShade === null &&
+      Math.min(
+        ...shaded.map((surface, i) => contrastRatio(surface, backgrounds[i]))
+      ) >= kMinSelectionContrast
+    ) {
+      separationShade = shade;
+    }
+  }
+  const shade = Math.max(
+    textShade ?? kMaxSelectionShade,
+    Math.min(separationShade ?? kMaxSelectionShade, kMaxSelectionShade)
+  );
+  return {
+    shade,
+    surfaces: backgrounds.map(background =>
+      composite(kBlack, shade, background)
+    ),
+  };
+}
