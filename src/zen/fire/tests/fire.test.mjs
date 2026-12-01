@@ -173,6 +173,8 @@ globalThis.Services = {
     BUTTON_POS_1_DEFAULT: 1 << 24,
     confirmEx(window, title, message, flags, accept) {
       env.prompt.calls.push({ title, message, flags, accept });
+      // The real dialog spins the event loop; other code can run meanwhile.
+      env.prompt.whileOpen?.();
       return env.prompt.answer;
     },
   },
@@ -512,6 +514,21 @@ test("nothing burns unless the user confirms; Cancel is the default", async () =
   assert.deepEqual(window.toasts, [
     { id: "zen-fire-burned-toast", options: { l10nArgs: { siteCount: 2 } } },
   ]);
+});
+
+test("a dialog accepted while another window burns shows no failure", async () => {
+  resetEnv();
+  env.principals = [makePrincipal("https://a.com")];
+  const window = browserWindow([]);
+  env.windows = [window];
+
+  // Another window's burn starts while this dialog is open.
+  let otherBurn;
+  env.prompt.whileOpen = () => (otherBurn = ZenFire.burn());
+  env.prompt.answer = 0;
+  assert.equal(await ZenFire.confirmAndBurn(window), false);
+  assert.deepEqual(window.toasts, []);
+  assert.ok(await otherBurn, "The other burn ran");
 });
 
 test("fireproof marks are kept per site in the permission manager", () => {

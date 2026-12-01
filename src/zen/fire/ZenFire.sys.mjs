@@ -684,10 +684,17 @@ class nsZenFire {
     }
 
     let result = null;
+    let failed = false;
     try {
       result = await this.burn();
     } catch (error) {
       console.error("ZenFire: the burn failed", error);
+      failed = true;
+    }
+    if (!result && !failed) {
+      // Another window started a burn while this dialog was open. That burn
+      // shows its own toast.
+      return false;
     }
     if (!window.closed) {
       window.gZenUIManager?.showToast(
