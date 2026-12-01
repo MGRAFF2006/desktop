@@ -40,14 +40,53 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   TabStateCache:
     "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
 const FIRE_BUTTON_ID = "zen-fire-button";
+const FIRE_BUTTON_L10N_ID = "zen-fire-button";
+const FIRE_BUTTON_BURNING_L10N_ID = "zen-fire-button-burning";
 
-// Glance closes its tabs after an animation, and a page may refuse to unload,
-// so closing tabs waits at most this long before clearing data anyway.
+/**
+ * Labels a Fire button node for the current state; while a burn runs, its
+ * label and tooltip say so, which also tells why it is disabled.
+ *
+ * @param {Element} node
+ * @param {boolean} burning
+ */
+function labelFireButton(node, burning) {
+  node.ownerDocument.l10n.setAttributes(
+    node,
+    burning ? FIRE_BUTTON_BURNING_L10N_ID : FIRE_BUTTON_L10N_ID
+  );
+}
+
+// Glance closes its tabs after an animation, so closing a tab waits at most
+// this long before clearing data anyway. Unloading has no such limit: it may
+// wait for the user to answer a "leave page?" prompt.
 const TAB_CLOSE_TIMEOUT_MS = 2000;
+
+/**
+ * Unloads a tab and waits until it is done, or until its window closes:
+ * Firefox's permit-unload promise never settles once its window has closed.
+ * There is no time limit, because the unload may be waiting for the user's
+ * answer to a "leave page?" prompt.
+ *
+ * @param {Window} window
+ * @param {MozTabbrowserTab} tab
+ * @returns {Promise<void>}
+ */
+function unloadTab(window, tab) {
+  return new Promise((resolve, reject) => {
+    const onWindowUnload = () => resolve();
+    window.addEventListener("unload", onWindowUnload, { once: true });
+    window.gBrowser
+      .explicitUnloadTabs([tab])
+      .then(resolve, reject)
+      .finally(() => window.removeEventListener("unload", onWindowUnload));
+  });
+}
 
 // The confirmation names at most this many fireproof sites.
 const MAX_LISTED_SITES = 5;
@@ -243,6 +282,36 @@ class nsZenFire {
     return this.#burning;
   }
 
+  #watchingFireButtons = false;
+
+  /**
+   * CustomizableUI reuses an existing button node when the button is placed
+   * or moved, so its onCreated doesn't run again. Every time a Fire button
+   * is inserted somewhere, its label is set from the current burning state.
+   */
+  #watchFireButtons() {
+    if (this.#watchingFireButtons) {
+      return;
+    }
+    try {
+      lazy.CustomizableUI.addListener({
+        onWidgetAfterDOMChange: (node, nextNode, container, isRemoval) => {
+          if (isRemoval || node?.id !== FIRE_BUTTON_ID) {
+            return;
+          }
+          try {
+            labelFireButton(node, this.#burning);
+          } catch (error) {
+            console.error("ZenFire: could not relabel a Fire button", error);
+          }
+        },
+      });
+      this.#watchingFireButtons = true;
+    } catch (error) {
+      console.error("ZenFire: could not watch the Fire button", error);
+    }
+  }
+
   /**
    * Shows the burning state: the Fire button is disabled in every window,
    * and the command palette hides "Burn Browsing Data" (see isBurning).
@@ -251,13 +320,32 @@ class nsZenFire {
    */
   #setBurning(burning) {
     this.#burning = burning;
+    this.#watchFireButtons();
+    let widget = null;
     try {
-      const widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
+      widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
       if (widget) {
         widget.disabled = burning;
       }
     } catch (error) {
       console.error("ZenFire: could not update the Fire button", error);
+    }
+    // CustomizableUI lists no instances while the button sits in the
+    // Customize palette, and a button can move there or back mid-burn, so
+    // every window's button is relabelled wherever it is: the window's own
+    // node for the widget, on a toolbar, in a panel or in the palette.
+    for (const window of Services.wm.getEnumerator("navigator:browser")) {
+      try {
+        const node =
+          widget?.forWindow?.(window)?.node ||
+          window.document.getElementById(FIRE_BUTTON_ID) ||
+          window.gNavToolbox?.palette?.querySelector(`#${FIRE_BUTTON_ID}`);
+        if (node) {
+          labelFireButton(node, burning);
+        }
+      } catch (error) {
+        console.error("ZenFire: could not relabel a Fire button", error);
+      }
     }
   }
 
@@ -496,7 +584,9 @@ class nsZenFire {
       tab =>
         new Promise(resolve => {
           tab.addEventListener("TabClose", () => resolve(tab), { once: true });
-          window.setTimeout(() => resolve(null), TAB_CLOSE_TIMEOUT_MS);
+          // A module timer, not the window's: closing the window cancels
+          // its timers, and the tab's TabClose may then never come.
+          lazy.setTimeout(() => resolve(null), TAB_CLOSE_TIMEOUT_MS);
         })
     );
     window.gBrowser.removeTabs(tabs, {
@@ -514,23 +604,36 @@ class nsZenFire {
 
   /**
    * @param {Set<string>} fireproofSites
-   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, keptTabs: MozTabbrowserTab[], failed: boolean}>}
+   * @returns {Promise<{closedTabs: number, unloadedTabs: number, closedSites: Set<string>, keptTabs: MozTabbrowserTab[], keptSites: Set<string>, failed: boolean}>}
    */
   async #burnTabs(fireproofSites) {
     const closed = new Set();
     const unloaded = new Set();
     const closedSites = new Set();
     const keptTabs = [];
+    const keptSites = new Set();
     let failed = false;
-    for (const window of this.#windows()) {
-      // Copies of tabs closed in an earlier window may already be closing
-      // here; `#tabsToBurn` skips those.
-      const { close, unload, kept } = this.#tabsToBurn(window, fireproofSites);
-      keptTabs.push(...kept);
+    // Choose the tabs of every window, and take their sites, before the first
+    // wait: a window closed later, or a tab unloaded or closed by the user
+    // meanwhile, may no longer say which site it showed.
+    const plans = this.#windows().map(window => {
+      const plan = this.#tabsToBurn(window, fireproofSites);
+      keptTabs.push(...plan.kept);
+      for (const tab of plan.kept) {
+        keptSites.add(this.#describeTab(tab).site);
+      }
+      for (const tab of plan.close) {
+        closedSites.add(this.#describeTab(tab).site);
+      }
+      return { window, ...plan };
+    });
+    for (const { window, close, unload } of plans) {
+      // A window closed meanwhile took its tabs with it; their synced copies
+      // in other windows are handled there.
+      if (window.closed) {
+        continue;
+      }
       try {
-        for (const tab of close) {
-          closedSites.add(this.#describeTab(tab).site);
-        }
         // Close and unload the selected tab last. Doing it earlier would
         // move the selection to another tab that is about to close (and
         // load it) or to be unloaded.
@@ -545,6 +648,9 @@ class nsZenFire {
           if (i) {
             await yieldToEventLoop();
           }
+          if (window.closed) {
+            break;
+          }
           // Synced copies of these tabs in this window may have closed with
           // an earlier batch.
           const batch = close
@@ -558,8 +664,8 @@ class nsZenFire {
             closed.add(this.#tabKey(tab));
           }
           // A tab still open after the timeout keeps a live page while its
-          // data is cleared.
-          if (closedHere.length < batch.length) {
+          // data is cleared. Tabs that went with their window are gone.
+          if (closedHere.length < batch.length && !window.closed) {
             failed = true;
           }
         }
@@ -567,13 +673,26 @@ class nsZenFire {
           if (i || close.length) {
             await yieldToEventLoop();
           }
-          await window.gBrowser.explicitUnloadTabs([tab]);
+          if (window.closed) {
+            break;
+          }
+          // Planned before the first wait: the tab may have been closed
+          // since, or unloaded along with a synced copy in another window.
+          if (tab.closing || !tab.isConnected) {
+            continue;
+          }
+          if (tab.hasAttribute("pending")) {
+            unloaded.add(this.#tabKey(tab));
+            continue;
+          }
+          await unloadTab(window, tab);
           // A page can refuse to unload from its beforeunload handler, or
           // the unload can be blocked for the whole window. Its page then
           // stays live while its data is cleared and can write it back.
           if (tab.hasAttribute("pending")) {
             unloaded.add(this.#tabKey(tab));
-          } else {
+          } else if (!window.closed) {
+            // A tab that went with its window is gone, not live.
             failed = true;
           }
         }
@@ -587,6 +706,7 @@ class nsZenFire {
       unloadedTabs: unloaded.size,
       closedSites,
       keptTabs,
+      keptSites,
       failed,
     };
   }
@@ -858,8 +978,8 @@ class nsZenFire {
       try {
         pages = await this.#historyPages();
       } catch (error) {
+        // Reported only if the second read below fails too.
         console.error("ZenFire: could not read history", error);
-        failures.push("history");
       }
       step("history read");
 
@@ -879,10 +999,7 @@ class nsZenFire {
 
       // Closed tabs and kept (unloaded) tabs may have written data after
       // the sites were listed, so their sites get the full clear too.
-      const tabSites = [
-        ...tabs.closedSites,
-        ...tabs.keptTabs.map(tab => this.#describeTab(tab).site),
-      ];
+      const tabSites = [...tabs.closedSites, ...tabs.keptSites];
       for (const site of tabSites) {
         if (site && !sites.has(site)) {
           sites.set(site, []);
@@ -896,6 +1013,9 @@ class nsZenFire {
         pages = await this.#historyPages();
       } catch (error) {
         console.error("ZenFire: could not read history again", error);
+        if (!pages) {
+          failures.push("history");
+        }
       }
       const clearedSites = [...sites.keys()].filter(isBurned).sort();
       const burnedPages = (pages || []).filter(page => isBurned(page.site));
@@ -1088,7 +1208,13 @@ export const ZenFire = new nsZenFire();
  */
 export const ZenFireWidget = {
   id: FIRE_BUTTON_ID,
-  l10nId: "zen-fire-button",
+  l10nId: FIRE_BUTTON_L10N_ID,
+  // A button built while a burn runs, e.g. in a new window, says so too.
+  onCreated(node) {
+    if (ZenFire.isBurning) {
+      labelFireButton(node, true);
+    }
+  },
   onCommand(event) {
     ZenFire.confirmAndBurn(event.target.ownerGlobal).catch(console.error);
   },

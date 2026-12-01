@@ -15,6 +15,9 @@ const { PlacesUtils } = ChromeUtils.importESModule(
 const { SessionStore } = ChromeUtils.importESModule(
   "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs"
 );
+const { PromptTestUtils } = ChromeUtils.importESModule(
+  "resource://testing-common/PromptTestUtils.sys.mjs"
+);
 const { TabStateFlusher } = ChromeUtils.importESModule(
   "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs"
 );
@@ -355,3 +358,231 @@ add_task(async function test_fire_button_is_a_customizable_widget() {
     "It starts in the Customize palette, not on a toolbar"
   );
 });
+
+add_task(async function test_placed_fire_button_says_it_is_burning() {
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  try {
+    const button = document.getElementById("zen-fire-button");
+    ok(button, "The Fire button is on the toolbar");
+    is(document.l10n.getAttributes(button).id, "zen-fire-button");
+
+    const burning = ZenFire.burn();
+    ok(button.hasAttribute("disabled"), "The button is disabled");
+    is(
+      document.l10n.getAttributes(button).id,
+      "zen-fire-button-burning",
+      "Its label and tooltip say a burn is running"
+    );
+    await burning;
+
+    ok(!button.hasAttribute("disabled"), "The button is enabled again");
+    is(
+      document.l10n.getAttributes(button).id,
+      "zen-fire-button",
+      "Its label and tooltip are back"
+    );
+  } finally {
+    CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  }
+});
+
+add_task(async function test_fire_button_moved_mid_burn_gets_its_label_back() {
+  const button = () => document.getElementById("zen-fire-button");
+  const burning = ZenFire.burn();
+  // Placed while the burn runs, then moved back to the Customize palette.
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  is(
+    document.l10n.getAttributes(button()).id,
+    "zen-fire-button-burning",
+    "A button placed mid-burn says it is burning"
+  );
+  CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  await burning;
+
+  CustomizableUI.addWidgetToArea("zen-fire-button", CustomizableUI.AREA_NAVBAR);
+  try {
+    ok(!button().hasAttribute("disabled"), "The button is enabled");
+    is(
+      document.l10n.getAttributes(button()).id,
+      "zen-fire-button",
+      "The button no longer says it is burning"
+    );
+  } finally {
+    CustomizableUI.removeWidgetFromArea("zen-fire-button");
+  }
+});
+
+add_task(async function test_burn_waits_for_a_leave_page_prompt() {
+  await SpecialPowers.pushPrefEnv({
+    set: [["dom.require_user_interaction_for_beforeunload", false]],
+  });
+  try {
+    // Leave (button 0) unloads the tab; Stay (button 1) keeps it loaded.
+    for (const [answer, button] of [
+      ["leave", 0],
+      ["stay", 1],
+    ]) {
+      const pinned = await BrowserTestUtils.openNewForegroundTab(
+        gBrowser,
+        BURNED_PAGE + "?draft-" + answer
+      );
+      gBrowser.pinTab(pinned);
+      // A web app with an unsaved draft.
+      await SpecialPowers.spawn(pinned.linkedBrowser, [], () => {
+        content.addEventListener("beforeunload", event => {
+          event.preventDefault();
+          event.returnValue = "";
+        });
+      });
+      await TestUtils.waitForCondition(
+        () => pinned.linkedBrowser.hasBeforeUnload,
+        "The page asks before unloading"
+      );
+      const otherTab = await BrowserTestUtils.openNewForegroundTab(
+        gBrowser,
+        "about:robots"
+      );
+      try {
+        const prompt = PromptTestUtils.waitForPrompt(pinned.linkedBrowser, {
+          modalType: Services.prompt.MODAL_TYPE_CONTENT,
+          promptType: "confirmEx",
+        });
+        let finished = false;
+        const burn = ZenFire.burn().then(result => {
+          finished = true;
+          return result;
+        });
+        const dialog = await prompt;
+        // The user takes longer than a couple of seconds to decide.
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        ok(!finished, `${answer}: the burn waits for the answer`);
+        await PromptTestUtils.handlePrompt(dialog, { buttonNumClick: button });
+        const result = await burn;
+
+        if (answer === "leave") {
+          ok(pinned.hasAttribute("pending"), "Leave: the tab is unloaded");
+          Assert.deepEqual(result.failures, [], "Leave: a complete burn");
+        } else {
+          ok(!pinned.hasAttribute("pending"), "Stay: the tab stays loaded");
+          ok(
+            result.failures.includes("tabs"),
+            "Stay: the burn says it is partial"
+          );
+        }
+      } finally {
+        BrowserTestUtils.removeTab(otherTab);
+        gBrowser.unpinTab(pinned);
+        BrowserTestUtils.removeTab(pinned, { skipPermitUnload: true });
+      }
+    }
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+});
+
+// Keep this task last: on a build where the burn hangs, the burning state
+// never clears and every later burn would be refused.
+add_task(async function test_closing_a_window_mid_burn_doesnt_hang_the_burn() {
+  // Opening a window can add tabs to this one (window sync); they are
+  // closed again at the end.
+  const originalTabs = new Set(gBrowser.tabs);
+  const win = await BrowserTestUtils.openNewBrowserWindow();
+  try {
+    await TestUtils.waitForCondition(
+      () => win.gZenStartup?.isReady,
+      "The second window finished starting up"
+    );
+    await BrowserTestUtils.openNewForegroundTab(
+      win.gBrowser,
+      BURNED_PAGE + "?slow"
+    );
+    // Stand in for a tab that closes only after an animation, as Glance
+    // tabs do: asked to close, it stays open for now.
+    let askedToClose;
+    const closeRequested = new Promise(resolve => (askedToClose = resolve));
+    win.gBrowser.removeTabs = () => askedToClose();
+
+    const burn = ZenFire.burn();
+    await closeRequested;
+    // The window closes while the burn waits for its tab.
+    await BrowserTestUtils.closeWindow(win);
+
+    const settled = await Promise.race([
+      burn.then(() => true),
+      new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+    ]);
+    ok(settled, "The burn finishes although its window closed");
+    ok(!ZenFire.isBurning, "No burn is running any more");
+    ok(
+      !CustomizableUI.getWidget("zen-fire-button").disabled,
+      "The Fire button is enabled again"
+    );
+  } finally {
+    if (!win.closed) {
+      await BrowserTestUtils.closeWindow(win);
+    }
+    for (const tab of [...gBrowser.tabs]) {
+      if (!originalTabs.has(tab)) {
+        gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+      }
+    }
+  }
+});
+
+// Also on a hanging build, keep this last.
+add_task(
+  async function test_closing_a_window_mid_unload_doesnt_hang_the_burn() {
+    const originalTabs = new Set(gBrowser.tabs);
+    const win = await BrowserTestUtils.openNewBrowserWindow();
+    try {
+      await TestUtils.waitForCondition(
+        () => win.gZenStartup?.isReady,
+        "The second window finished starting up"
+      );
+      const pinned = await BrowserTestUtils.openNewForegroundTab(
+        win.gBrowser,
+        BURNED_PAGE + "?pinned-slow"
+      );
+      win.gBrowser.pinTab(pinned);
+      // Pinned tabs and Essentials are synced into every window. Here, this
+      // window's copy pretends to unload and stays loaded...
+      gBrowser.explicitUnloadTabs = async () => {};
+      // ...and the second window's unload waits for the page's permission to
+      // unload, which never comes once its window has closed.
+      let askedToUnload;
+      const unloadRequested = new Promise(resolve => (askedToUnload = resolve));
+      win.gBrowser.explicitUnloadTabs = () => {
+        askedToUnload();
+        return new Promise(() => {});
+      };
+
+      const burn = ZenFire.burn();
+      await unloadRequested;
+      await BrowserTestUtils.closeWindow(win);
+
+      const settled = await Promise.race([
+        burn.then(() => true),
+        new Promise(resolve => setTimeout(() => resolve(false), 5000)),
+      ]);
+      ok(settled, "The burn finishes although its window closed mid-unload");
+      ok(!ZenFire.isBurning, "No burn is running any more");
+      ok(
+        !CustomizableUI.getWidget("zen-fire-button").disabled,
+        "The Fire button is enabled again"
+      );
+    } finally {
+      delete gBrowser.explicitUnloadTabs;
+      if (!win.closed) {
+        await BrowserTestUtils.closeWindow(win);
+      }
+      for (const tab of [...gBrowser.tabs]) {
+        if (!originalTabs.has(tab)) {
+          if (tab.pinned) {
+            gBrowser.unpinTab(tab);
+          }
+          gBrowser.removeTab(tab, { animate: false, skipSessionStore: true });
+        }
+      }
+    }
+  }
+);

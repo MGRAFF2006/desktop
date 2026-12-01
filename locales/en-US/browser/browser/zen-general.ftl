@@ -184,6 +184,10 @@ zen-media-gain-help = Audio and video playback only; excludes Web Audio and call
 zen-fire-button =
     .label = Burn Data
     .tooltiptext = Burn browsing data, except for fireproof sites
+# Shown on the Fire button, which is disabled, while a burn runs.
+zen-fire-button-burning =
+    .label = Burning…
+    .tooltiptext = Burning browsing data…
 zen-fire-confirm-title = Burn browsing data?
 zen-fire-confirm-accept = Burn Data
 # $closeCount (Number) - Tabs that will close

@@ -61,6 +61,9 @@ function uri(spec) {
   };
 }
 
+// CustomizableUI listeners live as long as the module, across tests.
+const cuiListeners = new Set();
+
 // Every test resets this; the stubs below read from it.
 let env;
 
@@ -87,7 +90,8 @@ function resetEnv() {
     historyReads: 0,
     failHistoryRead: 0,
     onCloseTabs: null,
-    fireWidget: { disabled: false },
+    onUnload: null,
+    fireWidget: { disabled: false, instances: [] },
     events: [],
   };
 }
@@ -107,7 +111,10 @@ globalThis.ChromeUtils = {
               throw new Error("Please enter a LIKE clause with bindings");
             }
             env.historyReads++;
-            if (env.historyReads === env.failHistoryRead) {
+            if (
+              env.failHistoryRead === "always" ||
+              env.historyReads === env.failHistoryRead
+            ) {
               throw new Error("history read failed");
             }
             return env.historyRows.map(([url, prefix, host]) => ({
@@ -132,7 +139,12 @@ globalThis.ChromeUtils = {
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
-      CustomizableUI: { getWidget: () => env.fireWidget },
+      CustomizableUI: {
+        getWidget: () => env.fireWidget,
+        addListener: listener => cuiListeners.add(listener),
+      },
+      // Timer.sys.mjs; runs the timers sooner.
+      setTimeout: (callback, delay) => setTimeout(callback, Math.min(delay, 5)),
       // Only the parts of TabStateCache.update the module uses.
       TabStateCache: {
         get: key => env.tabStateCache.get(key),
@@ -233,7 +245,17 @@ globalThis.Services = {
   },
 };
 
-const { ZenFire, FIREPROOF_PERMISSION } = await import("../ZenFire.sys.mjs");
+const { ZenFire, ZenFireWidget, FIREPROOF_PERMISSION } =
+  await import("../ZenFire.sys.mjs");
+
+// A toolbar button node; Fluent sets its label and tooltip.
+function buttonNode() {
+  const node = { id: "zen-fire-button", l10nId: "zen-fire-button" };
+  node.ownerDocument = {
+    l10n: { setAttributes: (element, id) => (element.l10nId = id) },
+  };
+  return node;
+}
 
 function makePrincipal(
   origin,
@@ -256,6 +278,7 @@ function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
     id,
     pinned,
     closing: false,
+    isConnected: true,
     linkedBrowser: { currentURI: uri(spec), permanentKey: {} },
     hasAttribute: name => attrs.has(name),
     setAttribute: name => attrs.add(name),
@@ -267,9 +290,26 @@ function makeTab(spec, { pinned = false, attributes = [], id = "" } = {}) {
 }
 
 function browserWindow(tabs, { isPrivate = false } = {}) {
+  const unloadListeners = new Set();
   const window = {
     closed: false,
     private: isPrivate,
+    addEventListener(type, listener) {
+      if (type === "unload") {
+        unloadListeners.add(listener);
+      }
+    },
+    removeEventListener(type, listener) {
+      unloadListeners.delete(listener);
+    },
+    // Closes the window: its unload listeners run.
+    close() {
+      window.closed = true;
+      for (const listener of [...unloadListeners]) {
+        listener();
+      }
+      unloadListeners.clear();
+    },
     removed: [],
     unloaded: [],
     toasts: [],
@@ -291,6 +331,7 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
         }
       },
       async explicitUnloadTabs(list) {
+        env.onUnload?.(list);
         env.events.push(`unload ${list.length}`);
         window.unloaded.push(list);
         for (const tab of list) {
@@ -306,6 +347,18 @@ function browserWindow(tabs, { isPrivate = false } = {}) {
         formatValues: async ids =>
           ids.map(id => (typeof id === "string" ? id : JSON.stringify(id))),
         formatValue: async (id, args) => `${args.count} more`,
+      },
+      // A Fire button on a toolbar of this window, if any.
+      getElementById: id =>
+        id === "zen-fire-button" ? (window.toolbarButton ?? null) : null,
+    },
+    gNavToolbox: {
+      // The Customize palette keeps unplaced buttons outside the document.
+      palette: {
+        querySelector: selector =>
+          selector === "#zen-fire-button"
+            ? (window.paletteButton ?? null)
+            : null,
       },
     },
     gZenUIManager: {
@@ -612,6 +665,22 @@ test("a kept pinned tab's site gets the full clear even without data when listed
   assert.equal(quiet[0].flags & CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_COOKIES);
 });
 
+test("a kept tab's site is taken when the tab is chosen, not after it unloads", async () => {
+  resetEnv();
+  const pinned = makeTab("https://quiet.com/app", { pinned: true });
+  // The user closes the tab right after it unloads; it then has no browser.
+  env.onUnload = () => {
+    pinned.linkedBrowser = null;
+  };
+  env.windows = [browserWindow([pinned])];
+
+  await ZenFire.burn();
+
+  const quiet = env.clearedSites.filter(entry => entry.site === "quiet.com");
+  assert.equal(quiet.length, 1, "quiet.com still gets the full clear");
+  assert.equal(quiet[0].flags & CLEAR.CLEAR_COOKIES, CLEAR.CLEAR_COOKIES);
+});
+
 test("history recorded while tabs close is burned too", async () => {
   resetEnv();
   env.historyRows = [["https://a.com/", "https://", "a.com"]];
@@ -627,6 +696,30 @@ test("history recorded while tabs close is burned too", async () => {
     "https://late.com/x",
   ]);
   assert.ok(result.historySites.includes("late.com"));
+});
+
+test("a failed first history read isn't reported when the second one works", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  env.failHistoryRead = 1;
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory, ["https://a.com/"]);
+  assert.deepEqual(result.failures, []);
+});
+
+test("history is reported as failed only when both reads fail", async () => {
+  resetEnv();
+  env.historyRows = [["https://a.com/", "https://", "a.com"]];
+  env.failHistoryRead = "always";
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(env.removedHistory, []);
+  assert.deepEqual(result.failures, ["history"]);
 });
 
 test("if history can't be read again after the tabs close, the first read is used", async () => {
@@ -654,6 +747,258 @@ test("the selected pinned tab is unloaded last", async () => {
   // Unloading the selected tab moves the selection; with the other burned
   // tabs already unloaded, it can't land on one of them.
   assert.deepEqual(window.unloaded, [[other], [selected]]);
+});
+
+test("a window closed while its tab is closing doesn't hang the burn", async () => {
+  resetEnv();
+  // A Glance tab closes after an animation, so it hasn't closed yet...
+  const glance = makeTab("https://glance.com/", {
+    attributes: ["glance-id"],
+  });
+  const window = browserWindow([glance]);
+  // ...and its window closes meanwhile, which cancels the window's timers.
+  window.setTimeout = () => {};
+  env.windows = [window];
+
+  const settled = await Promise.race([
+    ZenFire.burn().then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 500)),
+  ]);
+
+  assert.ok(settled, "the burn finishes");
+  assert.equal(ZenFire.isBurning, false);
+  assert.equal(env.fireWidget.disabled, false, "the Fire button is enabled");
+});
+
+test("an unload whose window closes doesn't hang the burn", async () => {
+  resetEnv();
+  const window = browserWindow([
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  // Firefox's permit-unload promise never settles once its window closed.
+  window.gBrowser.explicitUnloadTabs = () => {
+    setTimeout(() => window.close(), 20);
+    return new Promise(() => {});
+  };
+  env.windows = [window];
+
+  const result = await Promise.race([
+    ZenFire.burn(),
+    new Promise(resolve => setTimeout(() => resolve("hung"), 500)),
+  ]);
+
+  assert.notEqual(result, "hung", "the burn finishes");
+  // The tab went with its window; nothing of it is left to report.
+  assert.deepEqual(result.failures, []);
+  assert.equal(ZenFire.isBurning, false);
+});
+
+test("a burn waits for a slow answer to a leave-page prompt", async () => {
+  resetEnv();
+  const pinned = makeTab("https://chat.com/", { pinned: true });
+  const window = browserWindow([pinned]);
+  // The user takes a while to answer "Leave page?", then leaves.
+  window.gBrowser.explicitUnloadTabs = list =>
+    new Promise(resolve =>
+      setTimeout(() => {
+        list.forEach(tab => tab.setAttribute("pending"));
+        resolve();
+      }, 50)
+    );
+  env.windows = [window];
+
+  const result = await ZenFire.burn();
+
+  assert.ok(pinned.hasAttribute("pending"), "the tab is unloaded");
+  assert.equal(result.unloadedTabs, 1);
+  assert.deepEqual(result.failures, [], "a complete burn");
+});
+
+test("tabs of a window closed while they close aren't failures", async () => {
+  resetEnv();
+  const glance = makeTab("https://glance.com/", {
+    attributes: ["glance-id"],
+  });
+  const window = browserWindow([glance]);
+  // The window closes while its Glance tab is still closing.
+  env.onCloseTabs = () => setTimeout(() => window.close(), 0);
+  env.windows = [window];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(result.failures, []);
+});
+
+test("a window closed mid-burn still has its tabs' sites cleared", async () => {
+  resetEnv();
+  const first = browserWindow([makeTab("https://news.com/")]);
+  // Neither site had data when the sites were listed.
+  const second = browserWindow([
+    makeTab("https://b.com/"),
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  env.onCloseTabs = () => second.close();
+  env.windows = [first, second];
+
+  const result = await ZenFire.burn();
+
+  for (const site of ["b.com", "chat.com"]) {
+    assert.ok(
+      result.clearedSites.includes(site),
+      `${site} gets the full clear`
+    );
+  }
+});
+
+test("a synced copy unloaded with its original isn't unloaded again", async () => {
+  resetEnv();
+  const original = makeTab("https://chat.com/", { pinned: true, id: "p" });
+  const copy = makeTab("https://chat.com/", { pinned: true, id: "p" });
+  const first = browserWindow([original]);
+  const second = browserWindow([copy]);
+  // Window sync unloads the copy along with the original.
+  const unload = first.gBrowser.explicitUnloadTabs;
+  first.gBrowser.explicitUnloadTabs = async list => {
+    await unload(list);
+    copy.setAttribute("pending");
+  };
+  env.windows = [first, second];
+
+  const result = await ZenFire.burn();
+
+  assert.deepEqual(second.unloaded, []);
+  assert.equal(result.unloadedTabs, 1, "counted once");
+  assert.deepEqual(result.failures, []);
+});
+
+test("a window closed during the burn is skipped", async () => {
+  resetEnv();
+  const first = browserWindow([makeTab("https://news.com/")]);
+  const second = browserWindow([
+    makeTab("https://b.com/"),
+    makeTab("https://chat.com/", { pinned: true }),
+  ]);
+  // The second window closes while the first one's tabs close.
+  env.onCloseTabs = () => (second.closed = true);
+  env.windows = [first, second];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(second.removed, [], "its tabs aren't closed");
+  assert.deepEqual(second.unloaded, [], "its tabs aren't unloaded");
+});
+
+test("the Fire button says a burn is running", async () => {
+  resetEnv();
+  const placed = buttonNode();
+  let duringBurn = null;
+  env.onCloseTabs = () => {
+    // A window opened during the burn builds its button now.
+    const built = buttonNode();
+    ZenFireWidget.onCreated(built);
+    duringBurn = { placed: placed.l10nId, built: built.l10nId };
+  };
+  const window = browserWindow([makeTab("https://news.com/")]);
+  window.toolbarButton = placed;
+  env.windows = [window];
+
+  await ZenFire.burn();
+
+  assert.deepEqual(duringBurn, {
+    placed: "zen-fire-button-burning",
+    built: "zen-fire-button-burning",
+  });
+  assert.equal(placed.l10nId, "zen-fire-button", "the label is back");
+  const idle = buttonNode();
+  ZenFireWidget.onCreated(idle);
+  assert.equal(idle.l10nId, "zen-fire-button");
+});
+
+test("Fire buttons get their label back wherever they are", async () => {
+  resetEnv();
+  // CustomizableUI lists no instances for a widget in the palette.
+  env.fireWidget.instances = [];
+  const inPalette = buttonNode();
+  const onToolbar = buttonNode();
+  const first = browserWindow([]);
+  first.paletteButton = inPalette;
+  const second = browserWindow([]);
+  second.toolbarButton = onToolbar;
+  // A broken node doesn't keep the others from being relabelled.
+  const third = browserWindow([]);
+  third.toolbarButton = {
+    ownerDocument: {
+      l10n: {
+        setAttributes() {
+          throw new Error("no l10n");
+        },
+      },
+    },
+  };
+  env.windows = [third, first, second];
+  let duringBurn = null;
+  env.onCloseTabs = () => (duringBurn = [inPalette.l10nId, onToolbar.l10nId]);
+  first.gBrowser.tabs.push(makeTab("https://news.com/"));
+
+  await ZenFire.burn();
+
+  assert.deepEqual(duringBurn, [
+    "zen-fire-button-burning",
+    "zen-fire-button-burning",
+  ]);
+  assert.deepEqual(
+    [inPalette.l10nId, onToolbar.l10nId],
+    ["zen-fire-button", "zen-fire-button"]
+  );
+});
+
+test("a Fire button inserted during or after a burn gets the matching label", async () => {
+  resetEnv();
+  const moved = buttonNode();
+  const insert = node => {
+    for (const listener of cuiListeners) {
+      listener.onWidgetAfterDOMChange?.(node, null, {}, false);
+    }
+  };
+  let duringBurn = null;
+  env.onCloseTabs = () => {
+    // Added to a toolbar mid-burn: CustomizableUI reuses an existing node,
+    // so no onCreated runs.
+    insert(moved);
+    duringBurn = moved.l10nId;
+  };
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  await ZenFire.burn();
+  assert.equal(duringBurn, "zen-fire-button-burning");
+
+  // Moved again after the burn, the node isn't left saying "Burning…".
+  moved.l10nId = "zen-fire-button-burning";
+  insert(moved);
+  assert.equal(moved.l10nId, "zen-fire-button");
+
+  // Other widgets are left alone.
+  const other = buttonNode();
+  other.id = "other-button";
+  other.l10nId = "other";
+  insert(other);
+  assert.equal(other.l10nId, "other");
+});
+
+test("a Fire button node outside any document is relabelled too", async () => {
+  resetEnv();
+  // Removed from a toolbar, the node may sit detached; the widget still
+  // knows it per window.
+  const detached = buttonNode();
+  env.fireWidget.forWindow = () => ({ node: detached });
+  let duringBurn = null;
+  env.onCloseTabs = () => (duringBurn = detached.l10nId);
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  await ZenFire.burn();
+
+  assert.equal(duringBurn, "zen-fire-button-burning");
+  assert.equal(detached.l10nId, "zen-fire-button");
 });
 
 test("the Fire button is disabled while a burn runs", async () => {
