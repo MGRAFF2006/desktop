@@ -87,6 +87,7 @@ function resetEnv() {
     historyReads: 0,
     failHistoryRead: 0,
     onCloseTabs: null,
+    fireWidget: { disabled: false },
     events: [],
   };
 }
@@ -131,6 +132,7 @@ globalThis.ChromeUtils = {
         }
       },
       PrivateBrowsingUtils: { isWindowPrivate: window => !!window.private },
+      CustomizableUI: { getWidget: () => env.fireWidget },
       // Only the parts of TabStateCache.update the module uses.
       TabStateCache: {
         get: key => env.tabStateCache.get(key),
@@ -637,6 +639,24 @@ test("if history can't be read again after the tabs close, the first read is use
 
   assert.deepEqual(env.removedHistory, ["https://a.com/"]);
   assert.deepEqual(result.failures, []);
+});
+
+test("the Fire button is disabled while a burn runs", async () => {
+  resetEnv();
+  let duringBurn = null;
+  env.onCloseTabs = () =>
+    (duringBurn = {
+      burning: ZenFire.isBurning,
+      disabled: env.fireWidget.disabled,
+    });
+  env.windows = [browserWindow([makeTab("https://news.com/")])];
+
+  assert.equal(ZenFire.isBurning, false);
+  await ZenFire.burn();
+
+  assert.deepEqual(duringBurn, { burning: true, disabled: true });
+  assert.equal(ZenFire.isBurning, false);
+  assert.equal(env.fireWidget.disabled, false, "enabled again afterwards");
 });
 
 test("a burn forgets recently closed tabs and windows that visited a burned site", async () => {

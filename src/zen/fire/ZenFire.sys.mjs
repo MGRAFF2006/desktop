@@ -34,6 +34,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
   PrincipalsCollector: "resource://gre/modules/PrincipalsCollector.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  CustomizableUI:
+    "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
   SessionStore:
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   TabStateCache:
@@ -41,6 +43,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 export const FIREPROOF_PERMISSION = "zen-fireproof";
+const FIRE_BUTTON_ID = "zen-fire-button";
 
 // Glance closes its tabs after an animation, and a page may refuse to unload,
 // so closing tabs waits at most this long before clearing data anyway.
@@ -232,6 +235,31 @@ export function hasFireproofSubdomain(site, fireproofSites) {
 
 class nsZenFire {
   #burning = false;
+
+  /**
+   * @returns {boolean} Whether a burn is running
+   */
+  get isBurning() {
+    return this.#burning;
+  }
+
+  /**
+   * Shows the burning state: the Fire button is disabled in every window,
+   * and the command palette hides "Burn Browsing Data" (see isBurning).
+   *
+   * @param {boolean} burning
+   */
+  #setBurning(burning) {
+    this.#burning = burning;
+    try {
+      const widget = lazy.CustomizableUI.getWidget(FIRE_BUTTON_ID);
+      if (widget) {
+        widget.disabled = burning;
+      }
+    } catch (error) {
+      console.error("ZenFire: could not update the Fire button", error);
+    }
+  }
 
   /**
    * @param {string} site
@@ -798,7 +826,7 @@ class nsZenFire {
     if (this.#burning) {
       return null;
     }
-    this.#burning = true;
+    this.#setBurning(true);
     const step = name => {
       try {
         onStep?.(name);
@@ -945,7 +973,7 @@ class nsZenFire {
         failures,
       };
     } finally {
-      this.#burning = false;
+      this.#setBurning(false);
     }
   }
 
@@ -1054,7 +1082,7 @@ export const ZenFire = new nsZenFire();
  * Customize palette, not on a toolbar.
  */
 export const ZenFireWidget = {
-  id: "zen-fire-button",
+  id: FIRE_BUTTON_ID,
   l10nId: "zen-fire-button",
   onCommand(event) {
     ZenFire.confirmAndBurn(event.target.ownerGlobal).catch(console.error);

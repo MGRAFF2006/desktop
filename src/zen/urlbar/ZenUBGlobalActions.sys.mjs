@@ -228,6 +228,8 @@ const globalActionsTemplate = [
   },
   {
     l10nId: "zen-action-burn-browsing-data",
+    // Hidden while a burn runs; the Fire button is disabled then too.
+    isAvailable: () => !lazy.ZenFire.isBurning,
     command: window => lazy.ZenFire.confirmAndBurn(window),
     icon: "chrome://browser/skin/zen-icons/forget.svg",
   },

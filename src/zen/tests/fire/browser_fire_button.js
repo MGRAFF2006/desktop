@@ -270,6 +270,24 @@ add_task(async function test_command_palette_marks_the_current_site() {
   });
 });
 
+add_task(async function test_fire_button_shows_the_burning_state() {
+  const burnAction = globalActions.find(
+    a => a.l10nId === "zen-action-burn-browsing-data"
+  );
+  const widget = CustomizableUI.getWidget("zen-fire-button");
+  ok(burnAction.isAvailable(window), "Burning is offered before a burn");
+  ok(!widget.disabled, "The Fire button is enabled before a burn");
+
+  const burning = ZenFire.burn();
+  ok(ZenFire.isBurning, "A burn is running");
+  ok(widget.disabled, "The Fire button is disabled while burning");
+  ok(!burnAction.isAvailable(window), "The palette hides it while burning");
+  await burning;
+
+  ok(!widget.disabled, "The Fire button is enabled again");
+  ok(burnAction.isAvailable(window), "The palette offers it again");
+});
+
 add_task(async function test_fire_button_is_a_customizable_widget() {
   const widget = CustomizableUI.getWidget("zen-fire-button");
   is(
