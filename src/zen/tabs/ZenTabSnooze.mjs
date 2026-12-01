@@ -19,6 +19,9 @@ ChromeUtils.defineLazyGetter(lazy, "ZenTabSnoozeModel", () =>
 );
 
 const WOKE_TOAST_TIMEOUT_MS = 5000;
+// A menu left open past a preset's time must not store a tab that is
+// already due; it comes back no sooner than this.
+const MIN_SNOOZE_MS = 60 * 1000;
 
 /**
  * Snoozing tabs in this window: the tab context menu, closing snoozed tabs
@@ -133,20 +136,29 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
    *
    * @param {MozTabbrowserTab[]} tabs
    * @param {string} presetId - A preset from ZenTabSnoozeModel.snoozePresets().
-   * @param {number|null} [wakeAt] - The time the menu showed for the preset;
-   *   computed now when not given.
+   * @param {number|null} [wakeAt] - The time the menu showed for the preset,
+   *   null for "save for later"; computed now when not given.
    */
   async snoozeTabs(tabs, presetId, wakeAt = undefined) {
     const now = Date.now();
-    wakeAt ??= lazy.ZenTabSnoozeModel.wakeTimeForPreset(
-      presetId,
-      new Date(now)
-    );
+    if (wakeAt === undefined) {
+      wakeAt = lazy.ZenTabSnoozeModel.wakeTimeForPreset(
+        presetId,
+        new Date(now)
+      );
+      if (wakeAt === undefined) {
+        // The preset isn't offered right now.
+        return;
+      }
+    }
     if (wakeAt === null && !this.canSaveForLater) {
       return;
     }
+    if (wakeAt !== null) {
+      wakeAt = Math.max(wakeAt, now + MIN_SNOOZE_MS);
+    }
     const requested = tabs.filter(tab => this.canSnooze(tab));
-    if (!requested.length || wakeAt === undefined) {
+    if (!requested.length) {
       return;
     }
     for (const tab of requested) {
@@ -268,7 +280,11 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       try {
         const tab = this.#restoreEntry(entry);
         if (tab) {
-          reopened.push({ id: entry.id, tab, title: entry.title });
+          reopened.push({
+            id: entry.id,
+            tab,
+            title: entry.title || this.#hostOf(entry.url),
+          });
         }
       } catch (error) {
         console.error("ZenTabSnooze: could not reopen", entry.url, error);
@@ -289,6 +305,14 @@ class nsZenTabSnooze extends nsZenDOMOperatedFeature {
       });
     }
     return reopened.map(item => item.id);
+  }
+
+  #hostOf(url) {
+    try {
+      return new URL(url).host || url;
+    } catch {
+      return url;
+    }
   }
 
   #restoreEntry(entry) {

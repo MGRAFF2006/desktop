@@ -857,3 +857,32 @@ test("save for later needs the Library, where saved tabs are listed", async () =
   await harness.snooze.snoozeTabs([openTab()], "tomorrow");
   assert.equal(harness.stored.length, 1, "timed snoozes still work");
 });
+
+test("an explicit null wake time means save for later", async () => {
+  const harness = windowHarness();
+  await harness.snooze.snoozeTabs([openTab()], "tomorrow", null);
+  same(
+    harness.stored.map(item => item.wakeAt),
+    [null]
+  );
+});
+
+test("a menu left open past its time doesn't store a tab that is already due", async () => {
+  const harness = windowHarness();
+  const before = Date.now();
+  await harness.snooze.snoozeTabs([openTab()], "later-today", before - 5000);
+  assert.ok(
+    harness.stored[0].wakeAt >= before + 60 * 1000,
+    "it comes back a minute from now at the earliest"
+  );
+});
+
+test("the wake toast names an untitled tab by its host", () => {
+  const harness = windowHarness();
+  harness.snooze.restoreEntries([
+    entry({ title: "", url: "https://example.org/page" }),
+  ]);
+  same(harness.toasts, [
+    ["zen-tab-snooze-woke-toast", { count: 1, title: "example.org" }],
+  ]);
+});
