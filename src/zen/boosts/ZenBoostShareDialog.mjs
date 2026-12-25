@@ -292,7 +292,7 @@ export class nsZenBoostShareDialog {
   setScreenshotHidden(hidden) {
     this.hideScreenshot = hidden;
     this.$(".zbs-card").toggleAttribute("screenshot-hidden", hidden);
-    this.$("#zbs-hide-screenshot").setAttribute("checked", String(hidden));
+    this.$("#zbs-hide-screenshot").toggleAttribute("checked", hidden);
   }
 
   /**
