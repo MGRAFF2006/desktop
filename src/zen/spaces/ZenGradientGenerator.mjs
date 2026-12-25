@@ -2709,6 +2709,8 @@ export class nsZenThemePicker extends nsZenMultiWindowFeature {
       this.isDarkMode,
       colors.length ? null : this.getNativeAccentColor(),
       this.canBeTransparent,
+      Services.prefs.getBoolPref("zen.theme.use-system-colors"),
+      this.darkModeBias,
     ]);
   }
 

@@ -66,3 +66,33 @@ add_task(async function test_RemovingSpaceReleasesItsGradient() {
   );
   picker.invalidateGradientCache(space.uuid);
 });
+
+add_task(async function test_ThemePreferencesInvalidateCachedGradients() {
+  await gZenWorkspaces.promiseInitialized;
+  const picker = gZenThemePicker;
+  const space = {
+    uuid: "test-theme-preferences",
+    theme: gradientTheme("complementary", 40),
+  };
+
+  for (const [pref, value] of [
+    ["zen.theme.use-system-colors", true],
+    ["zen.theme.dark-mode-bias", "0.8"],
+  ]) {
+    const before = picker.getGradientForWorkspace(space);
+    Assert.equal(
+      picker.getGradientForWorkspace(space),
+      before,
+      "The gradient is cached while nothing changes"
+    );
+    await SpecialPowers.pushPrefEnv({ set: [[pref, value]] });
+    Assert.notEqual(
+      picker.getGradientForWorkspace(space),
+      before,
+      `Changing ${pref} rebuilds the gradient`
+    );
+    await SpecialPowers.popPrefEnv();
+  }
+
+  picker.invalidateGradientCache(space.uuid);
+});
